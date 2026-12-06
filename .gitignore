@@ -32,3 +32,5 @@ panel/secret.txt
 .relnotes*.txt
 .commitmsg*.txt
 panel/_bt/
+
+.zipcheck.py
