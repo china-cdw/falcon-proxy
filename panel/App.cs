@@ -604,7 +604,7 @@ class MainForm : Form
     Panel host, pageOv, pageNd, pageSt, pageSr;
     Button navOv, navNd, navSt, navSr;
 
-    Label cvProxy, cvMain, cvLive, cvMode, cvPool, cvBest, cvSub, cvConn;
+    Label cvProxy, cvTun, cvMain, cvLive, cvMode, cvPool, cvBest, cvSub, cvConn;
     Label lDelayInfo;
 
     ListView lv;
@@ -649,8 +649,7 @@ class MainForm : Form
     DateTime appStart = DateTime.Now;
     DateTime busyStart = DateTime.MinValue;
     bool staleShown;
-    Panel[] row1 = new Panel[4];
-    Label[] chipCapsArr = new Label[4];
+    Panel[] row1 = new Panel[5];
     Panel[] row2 = new Panel[3];
     Panel cSubCard, cConnCard;
     Label lMode;
@@ -794,50 +793,24 @@ class MainForm : Form
         Label t = U.Lbl("概览", P.Title, P.Text, 24, 12, 200, true); t.Height = 30;
         pageOv.Controls.Add(t);
 
-        // 状态芯片行：代理 / TUN / 局域网 / 模式 一眼可见，不必进设置页
-        string[] chipTitles = new string[] { "系统代理", "TUN 模式", "局域网共享", "运行模式" };
-        for (int i = 0; i < 4; i++)
-        {
-            Panel chip = new Panel();
-            chip.BackColor = P.Card; chip.Left = 24 + i * 168; chip.Top = 48; chip.Width = 156; chip.Height = 30;
-            chip.Paint += delegate (object s, PaintEventArgs e)
-            {
-                Graphics g = e.Graphics;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Panel owner = (Panel)s;
-                Label capLbl = owner.Controls.Count > 0 ? owner.Controls[0] as Label : null;
-                Label valLbl = owner.Controls.Count > 1 ? owner.Controls[1] as Label : null;
-                if (capLbl == null || valLbl == null) return;
-                // 状态点：开=实心绿，关=空心灰
-                bool on = valLbl.Tag != null && valLbl.Tag.ToString() == "1";
-                using (SolidBrush b = new SolidBrush(on ? P.Ok : P.Off))
-                    g.FillEllipse(b, 12, 12, 8, 8);
-                using (Pen pn = new Pen(on ? P.Ok : P.Off, 1.5f))
-                    g.DrawEllipse(pn, 12, 12, 8, 8);
-            };
-            Label cap = U.Lbl(chipTitles[i], P.Tiny, P.Sub, 26, 4, 130, false);
-            cap.Height = 22; chip.Controls.Add(cap);
-            Label val = U.Lbl("-", P.Body, P.Text, 26, 4, 130, true);
-            val.Height = 22; val.TextAlign = ContentAlignment.MiddleRight; val.Width = 126; val.Left = 26;
-            chip.Controls.Add(val);
-            chipCapsArr[i] = val;
-            pageOv.Controls.Add(chip);
-        }
-
-        string[] caps = new string[] { "系统代理", "主出口", "直播 / 视频出口", "运行模式" };
-        for (int i = 0; i < 4; i++)
+        // 状态卡片行：代理 / TUN / 主出口 / 直播出口 / 模式 一眼可见，不必进设置页
+        // 注意：这里只能有一行。以前卡片上方还叠着一行 30px 高的「芯片」，与大卡片同在 y≈44，
+        // 结果互相盖住、重绘时穿出残字（截图里的「行模式」「TUN 模式」错位就是这么来的）。
+        string[] caps = new string[] { "系统代理", "TUN 模式", "主出口", "直播出口", "运行模式" };
+        for (int i = 0; i < 5; i++)
         {
             Panel c = U.Card(0, 0, 200, 92);
             pageOv.Controls.Add(c);
             c.Controls.Add(U.Lbl(caps[i], 8.5f, P.Sub, 16, 12, 170, false));
-            Label v = U.Lbl("-", 14f, P.Text, 16, 36, 170, true);
-            v.Height = 36;
+            Label v = U.Lbl("-", 13f, P.Text, 16, 36, 170, true);
+            v.Height = 34;
             c.Controls.Add(v);
             row1[i] = c;
             if (i == 0) { cvProxy = v; }
-            if (i == 1) { cvMain = v; }
-            if (i == 2) { cvLive = v; }
-            if (i == 3) { cvMode = v; }
+            if (i == 1) { cvTun = v; }
+            if (i == 2) { cvMain = v; }
+            if (i == 3) { cvLive = v; }
+            if (i == 4) { cvMode = v; }
         }
 
         Label t2 = U.Lbl("运行状况", 11f, P.Text, 20, 156, 200, true);
@@ -908,9 +881,9 @@ class MainForm : Form
         if (pageOv == null || pageOv.ClientSize.Width < 100) { return; }
         int W = pageOv.ClientSize.Width - 40;
         int gap = 14;
-        int cw = (W - gap * 3) / 4;
-        if (cw < 150) { cw = 150; }
-        for (int i = 0; i < 4; i++)
+        int cw = (W - gap * 4) / 5;
+        if (cw < 148) { cw = 148; }
+        for (int i = 0; i < 5; i++)
         {
             row1[i].Bounds = new Rectangle(20 + i * (cw + gap), 44, cw, 92);
             row1[i].Controls[0].Width = cw - 32;
@@ -1546,14 +1519,11 @@ class MainForm : Form
         UpdateSub();
         cvProxy.Text = o.ProxyOn ? "已开启" : "已关闭";
         cvProxy.ForeColor = o.ProxyOn ? P.Ok : P.Sub;
+        cvTun.Text = o.Tun ? "已开启" : "已关闭";
+        cvTun.ForeColor = o.Tun ? P.Ok : P.Sub;
         cvMain.Text = o.MainNow == "" ? "-" : o.MainNow;
         cvLive.Text = o.LiveNow == "" ? "-" : o.LiveNow;
         cvMode.Text = ModeText(o.Mode);
-        // 同步概览页顶部的状态芯片（代理 / TUN / 局域网 / 模式）
-        SetChip(0, o.ProxyOn, o.ProxyOn ? "已开启" : "已关闭");
-        SetChip(1, o.Tun, o.Tun ? "已开启" : "已关闭");
-        SetChip(2, o.AllowLan, o.AllowLan ? "已开启" : "已关闭");
-        SetChip(3, true, ModeText(o.Mode));
         cvPool.Text = o.Pool.Count + " 个";
         string best = "-"; int bd = 99999;
         int measured = 0;
@@ -1576,18 +1546,6 @@ class MainForm : Form
         lastOk = DateTime.Now;
         if (pageNd.Visible) { RebuildNodes(); } else { dirty = true; }
         UpdateSelCount();
-    }
-
-    void SetChip(int i, bool on, string text)
-    {
-        if (i < 0 || i >= chipCapsArr.Length) return;
-        Label v = chipCapsArr[i];
-        if (v == null) return;
-        v.Text = text;
-        v.Tag = on ? "1" : "0";
-        v.ForeColor = on ? P.Text : P.Sub;
-        Panel p = v.Parent as Panel;
-        if (p != null) p.Invalidate();
     }
 
     static string ModeText(string m)
