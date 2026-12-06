@@ -24,16 +24,45 @@ class DarkTable : ProfessionalColorTable
     public override Color SeparatorLight { get { return P.Line; } }
 }
 
+// Explorer 重启（或任务栏重新创建）后会广播 TaskbarCreated，托盘图标必须重新添加，
+// 否则进程还活着但右下角图标消失，用户以为程序没开。
+class TrayHook : NativeWindow
+{
+    TrayCtx owner;
+    public TrayHook(TrayCtx o)
+    {
+        owner = o;
+        CreateParams cp = new CreateParams();
+        cp.Caption = "FalconTrayHook";
+        cp.X = -32000;
+        cp.Y = -32000;
+        cp.Width = 1;
+        cp.Height = 1;
+        cp.Style = unchecked((int)0x80000000);
+        CreateHandle(cp);
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == TrayCtx.WmTaskbarCreated) { owner.ReAddIcon(); }
+        base.WndProc(ref m);
+    }
+}
+
 class TrayCtx : ApplicationContext
 {
     MainForm form;
     NotifyIcon ni;
+    TrayHook hook;
     ContextMenuStrip menu;
     System.Windows.Forms.Timer timer;
     Ov data = new Ov();
     bool polling;
     bool working;
     string lastError = "";
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    static extern int RegisterWindowMessage(string lpString);
+    public static readonly int WmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
     public TrayCtx(MainForm f)
     {
@@ -55,6 +84,7 @@ class TrayCtx : ApplicationContext
         ni.ContextMenuStrip = menu;
         ni.Visible = true;
         ni.DoubleClick += delegate { form.Flash(); };
+        hook = new TrayHook(this);
 
         timer = new System.Windows.Forms.Timer();
         timer.Interval = 10000;
@@ -507,6 +537,18 @@ class TrayCtx : ApplicationContext
     void OpenUrl(string url)
     {
         try { Process.Start(url); } catch (Exception ex) { Balloon("打开失败", ex.Message); }
+    }
+
+    public void ReAddIcon()
+    {
+        try
+        {
+            ni.Visible = false;
+            ni.Icon = Ico.Good;
+            ni.Text = "游隼 Falcon";
+            ni.Visible = true;
+        }
+        catch (Exception) { }
     }
 
     void Quit()
