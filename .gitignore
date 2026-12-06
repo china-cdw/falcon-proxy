@@ -29,3 +29,5 @@ panel/secret.txt
 
 # 内部交接文档
 交接报告*.md
+.relnotes*.txt
+.commitmsg*.txt
