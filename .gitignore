@@ -31,3 +31,4 @@ panel/secret.txt
 交接报告*.md
 .relnotes*.txt
 .commitmsg*.txt
+panel/_bt/
