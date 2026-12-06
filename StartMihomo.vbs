@@ -1,8 +1,8 @@
 Dim sh, fso, rc, rcTest, exe, dir, cfg, logf, t0, dur, backoff, sz
 Set sh  = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
-exe = "D:\Tools\mihomo\mihomo-windows-amd64.exe"
-dir = "D:\Tools\mihomo"
+dir = fso.GetParentFolderName(WScript.ScriptFullName)
+exe = dir & "\mihomo-windows-amd64.exe"
 cfg = dir & "\config.yaml"
 logf = dir & "\logs\daemon.log"
 If Not fso.FileExists(exe) Then WScript.Quit 1

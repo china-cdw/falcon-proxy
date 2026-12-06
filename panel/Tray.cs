@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Management;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -58,6 +59,7 @@ class TrayCtx : ApplicationContext
         timer.Interval = 10000;
         timer.Tick += delegate { Refresh(); };
         timer.Start();
+        EnsureBackend();
         Refresh();
     }
 
@@ -138,10 +140,10 @@ class TrayCtx : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("打开主界面", delegate { form.Flash(); }));
         menu.Items.Add(Item("打开网页面板", delegate { OpenUrl("http://127.0.0.1:10830/"); }));
-        menu.Items.Add(Item("查看日志", delegate { OpenUrl(@"D:\Tools\mihomo\panel\server.log"); }));
+        menu.Items.Add(Item("查看日志", delegate { OpenUrl(Path.Combine(FDir.Panel, "server.log")); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("重启后台（修好卡住/没网）", RestartPanel));
-        menu.Items.Add(Item("修复代理（一键全修）", delegate { RunSilent(@"D:\Tools\mihomo\fix_proxy.bat"); }));
+        menu.Items.Add(Item("修复代理（一键全修）", delegate { RunSilent(Path.Combine(FDir.Root, "fix_proxy.bat")); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("退出界面（代理继续运行）", Quit));
     }
@@ -193,6 +195,7 @@ class TrayCtx : ApplicationContext
                     });
                 }
                 catch (Exception) { }
+                EnsureBackend();
             }
             finally { polling = false; }
         });
@@ -325,8 +328,84 @@ class TrayCtx : ApplicationContext
 
     void RestartPanel()
     {
-        RunSilent(@"powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\Tools\mihomo\_restart_panel.ps1");
         Balloon("正在重启后台", "大约 5 秒后自动恢复，代理不会中断");
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            KillServer();
+            Thread.Sleep(1200);
+            StartPanel();
+        });
+    }
+
+    static void KillServer()
+    {
+        try
+        {
+            ManagementObjectSearcher q = new ManagementObjectSearcher("select ProcessId,CommandLine from Win32_Process where Name='node.exe'");
+            foreach (ManagementBaseObject raw in q.Get())
+            {
+                string cl = Convert.ToString(raw["CommandLine"]);
+                if (cl != null && cl.IndexOf("server.js", StringComparison.OrdinalIgnoreCase) >= 0 && cl.IndexOf(FDir.Root, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    try { Process.GetProcessById(Convert.ToInt32(raw["ProcessId"])).Kill(); } catch (Exception) { }
+                }
+            }
+        }
+        catch (Exception) { }
+    }
+
+    DateTime lastHeal = DateTime.MinValue;
+
+    void EnsureBackend()
+    {
+        if ((DateTime.Now - lastHeal).TotalSeconds < 15) { return; }
+        lastHeal = DateTime.Now;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                if (!PingPanel()) { StartPanel(); Thread.Sleep(2500); }
+                string cfg = Path.Combine(FDir.Root, "config.yaml");
+                for (int i = 0; i < 12 && !File.Exists(cfg); i++) { Thread.Sleep(1000); }
+                if (!CoreUp()) { StartCore(); }
+            }
+            catch (Exception) { }
+        });
+    }
+
+    static bool PingPanel()
+    {
+        try { Api.Get("/api/status"); return true; }
+        catch (Exception) { return false; }
+    }
+
+    static bool CoreUp()
+    {
+        try { return Process.GetProcessesByName("mihomo-windows-amd64").Length > 0; }
+        catch (Exception) { return false; }
+    }
+
+    void StartPanel()
+    {
+        string node = Path.Combine(FDir.Root, "node.exe");
+        if (!File.Exists(node)) { node = "node.exe"; }
+        ProcessStartInfo psi = new ProcessStartInfo(node, "\"" + Path.Combine(FDir.Panel, "server.js") + "\"");
+        psi.WorkingDirectory = FDir.Panel;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        try { Process.Start(psi); } catch (Exception) { }
+    }
+
+    void StartCore()
+    {
+        string exe = Path.Combine(FDir.Root, "mihomo-windows-amd64.exe");
+        if (!File.Exists(exe)) { return; }
+        string cfg = Path.Combine(FDir.Root, "config.yaml");
+        ProcessStartInfo psi = new ProcessStartInfo(exe, "-d \"" + FDir.Root + "\" -f \"" + cfg + "\"");
+        psi.WorkingDirectory = FDir.Root;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        try { Process.Start(psi); } catch (Exception) { }
     }
 
     void RunSilent(string cmd)
@@ -385,11 +464,11 @@ static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
         {
-            try { File.AppendAllText(@"D:\Tools\mihomo\panel\desk.log", DateTime.Now.ToString("s") + " UI " + e.Exception + "\r\n"); } catch (Exception) { }
+            try { File.AppendAllText(Path.Combine(FDir.Panel, "desk.log"), DateTime.Now.ToString("s") + " UI " + e.Exception + "\r\n"); } catch (Exception) { }
         };
         AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
         {
-            try { File.AppendAllText(@"D:\Tools\mihomo\panel\desk.log", DateTime.Now.ToString("s") + " FATAL " + e.ExceptionObject + "\r\n"); } catch (Exception) { }
+            try { File.AppendAllText(Path.Combine(FDir.Panel, "desk.log"), DateTime.Now.ToString("s") + " FATAL " + e.ExceptionObject + "\r\n"); } catch (Exception) { }
         };
         Api.Init();
         Ico.Init();

@@ -48,13 +48,27 @@ static class P
     }
 }
 
+static class FDir
+{
+    public static readonly string Root;
+    public static readonly string Panel;
+    static FDir()
+    {
+        string b = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        if (Directory.Exists(Path.Combine(b, "panel"))) { Root = b; }
+        else { Root = Path.GetDirectoryName(b); }
+        Panel = Path.Combine(Root, "panel");
+    }
+    public static string R(string name) { return Path.Combine(Root, name); }
+}
+
 static class Api
 {
     public const string Base = "http://127.0.0.1:10830";
     static string token = "";
     public static void Init()
     {
-        try { token = File.ReadAllText(@"D:\Tools\mihomo\panel\token.txt").Trim(); }
+        try { token = File.ReadAllText(Path.Combine(FDir.Panel, "token.txt")).Trim(); }
         catch (Exception) { token = ""; }
     }
     public static string Get(string path) { return Send("GET", path, null, 30000); }
@@ -471,7 +485,7 @@ class MainForm : Form
 {
     public Ov Data = new Ov();
     public TrayCtx Tray;
-    public static void Dbg(string m) { try { System.IO.File.AppendAllText(@"D:\Tools\mihomo\panel\desk.log", DateTime.Now.ToString("HH:mm:ss") + " " + m + "\r\n"); } catch { } }
+    public static void Dbg(string m) { try { System.IO.File.AppendAllText(Path.Combine(FDir.Panel, "desk.log"), DateTime.Now.ToString("HH:mm:ss") + " " + m + "\r\n"); } catch { } }
     public string StartPage = "ov";
 
     Button bProxy;
@@ -1050,11 +1064,11 @@ class MainForm : Form
         c3.Controls.Add(h3);
         Button bCfg = U.Btn("配置目录", 96, 34, P.Card2, P.Text);
         bCfg.Left = 18; bCfg.Top = 46;
-        bCfg.Click += (s, e) => OpenPath(@"D:\Tools\mihomo");
+        bCfg.Click += (s, e) => OpenPath(FDir.Root);
         c3.Controls.Add(bCfg);
         Button bLog = U.Btn("看日志", 96, 34, P.Card2, P.Text);
         bLog.Left = 122; bLog.Top = 46;
-        bLog.Click += (s, e) => OpenPath(@"D:\Tools\mihomo\panel\server.log");
+        bLog.Click += (s, e) => OpenPath(Path.Combine(FDir.Panel, "server.log"));
         c3.Controls.Add(bLog);
         Label h3b = U.Lbl("后台随开机自动启动，不用手动开，也不用管计划任务。\r\n改完勾选后，点「节点」页顶部的「应用勾选并生效」，配置会自动热重载，不用重启。", 8.5f, P.Sub, 18, 92, 480, false);
         h3b.Height = 58; h3b.Tag = "wrap";

@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { execFile } = require('child_process');
 
-const DIR = 'D:/Tools/mihomo';
+const DIR = path.resolve(__dirname, '..');
 const PANEL = path.join(DIR, 'panel');
 const PORT = 10830, HOST = '127.0.0.1';
 const MIXED_PORT = 10820;
