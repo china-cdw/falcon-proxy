@@ -84,44 +84,83 @@ falcon-proxy/
 
 ## 环境要求
 
-- Windows 10 / 11（x64）
-- Node.js 18+（`node.exe` 在 PATH 里）
-- .NET Framework 4.x（系统自带，编译用 `csc.exe`）
-- mihomo 内核：自行下载 `mihomo-windows-amd64.exe`
+- Windows 10 或 Windows 11（64 位）
+- 电脑上有 Node.js 18 或更新版本（安装时勾上「Add to PATH」；装完打开命令行敲 `node -v`，能显示版本号就算好了）
+- .NET Framework 4.x（Windows 自带，不用单独装）
+- mihomo 内核：一个单独的 exe 文件，第 1 步会教你去哪下、怎么放
+
+### 先认三个词
+
+- **内核**：真正干代理活的程序，一个 exe。游隼只是它的操作界面，没有内核开不起来。
+- **订阅**：机场（服务商）给你的一个网址，里面是一串节点。填一次，以后自动更新。
+- **节点**：具体某一台服务器。选哪台，就走哪条线路。
 
 ## 快速开始
 
-1. 下载 mihomo 内核，放到 `D:\Tools\mihomo\mihomo-windows-amd64.exe`。
-2. 把本仓库内容放到 `D:\Tools\mihomo\`（默认路径；也可以改，见「换目录」）。
-3. 编译客户端：运行 `panel\build.ps1`，或手动执行：
+整套流程就四件事：在自己电脑上建一个文件夹 → 把内核和本项目放进去 → 跑一个脚本编译 → 双击打开。
+
+**过程中没有任何「上传」**，文件只待在你自己的硬盘上，不会发到网上。
+
+### 第 1 步：把内核 exe 准备好
+
+1. 打开 https://github.com/MetaCubeX/mihomo/releases ，下载名字里带 `windows-amd64` 的压缩包（形如 `mihomo-windows-amd64-v1.19.x.zip`）。
+2. 解压，里面会有一个 exe 文件。
+3. 把它**改名**成 `mihomo-windows-amd64.exe`。
+
+程序是按这个固定名字去找内核的，名字对不上就启动不了。
+
+### 第 2 步：建文件夹，把东西放进去
+
+1. 打开「此电脑」，在窗口上方的地址栏输入 `D:\Tools\mihomo` 后按回车；问要不要新建文件夹就点「是」（`Tools` 和 `mihomo` 会一起建好）。
+2. 把第 1 步那个 `mihomo-windows-amd64.exe` 复制进这个文件夹。
+3. 回到本仓库页面，点右上角绿色 `Code` → `Download ZIP`，下载后解压。
+4. 打开解压出来的文件夹，把**里面的内容**（`panel` 文件夹、`StartMihomo.vbs`、`fix_proxy.bat` 等）全选，复制到 `D:\Tools\mihomo` 里，和内核 exe 放在一起。
+
+> 注意：复制的是解压文件夹**里面的内容**，不是把 `falcon-proxy-main` 整个文件夹拖进去。否则路径会变成 `D:\Tools\mihomo\falcon-proxy-main\panel`，脚本就找不到文件了。
+
+做完这一步，`D:\Tools\mihomo` 里应该能看到：`mihomo-windows-amd64.exe`、`panel` 文件夹、`StartMihomo.vbs` 等几个文件。
+
+### 第 3 步：编译出 Falcon.exe
+
+1. 打开 `D:\Tools\mihomo\panel` 文件夹。
+2. 在文件夹空白处按住 Shift 点右键 →「在此处打开 PowerShell 窗口」。
+3. 粘贴这行命令后回车：
 
    ```powershell
-   cd D:\Tools\mihomo\panel
-   & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe `
-     /out:Falcon.exe /win32manifest:app.manifest `
-     /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-     App.cs Tray.cs
+   powershell -ExecutionPolicy Bypass -File .\build.ps1
    ```
 
-4. 注册开机自启（管理员 PowerShell）：
+等几秒，`panel` 里会多出一个 `Falcon.exe`，这就是客户端本体。
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File panel\install_task.ps1
-   powershell -ExecutionPolicy Bypass -File panel\install_tray.ps1
-   powershell -ExecutionPolicy Bypass -File install_health.ps1
-   ```
+（编译就是拿源码在自己电脑上打包成 exe，不联网。脚本里已经写好了 `csc.exe` 的完整命令，不用手敲。）
 
-5. 启动 `panel\Falcon.exe`，在「订阅」里填机场链接，勾节点，点「应用勾选并生效」。
-6. 打开系统代理（托盘或窗口右上角按钮）。
+### 第 4 步（可选）：设成开机自动启动
 
-### 换目录
+想让开机就自动有代理，再做这步。以管理员身份打开 PowerShell，在 `D:\Tools\mihomo` 目录下依次运行：
 
-默认根目录写死在两处：
+```powershell
+powershell -ExecutionPolicy Bypass -File panel\install_task.ps1
+powershell -ExecutionPolicy Bypass -File panel\install_tray.ps1
+powershell -ExecutionPolicy Bypass -File install_health.ps1
+```
 
-- `panel/server.js` 第 9 行：`const DIR = 'D:/Tools/mihomo';`
-- 各 `.vbs` / `.ps1` 里的绝对路径
+不设也能用，只是每次开机要手动双击一次。
 
-改完重新编译 / 重新注册任务即可。
+### 第 5 步：开始用
+
+1. 双击 `panel\Falcon.exe`，右下角托盘会出现图标。
+2. 打开窗口，进「订阅」，粘贴机场给你的订阅链接并保存。
+3. 切到「节点」，点「自动择优」或自己勾几个，再点「应用勾选并生效」。
+4. 点右上角「打开代理」（或托盘右键开关），系统代理就生效了。
+
+### 想换到别的盘（换目录）
+
+默认放在 `D:\Tools\mihomo`。想放 E 盘也行，但要改两处：
+
+1. `panel\server.js` 第 9 行：`const DIR = 'D:/Tools/mihomo';` 改成你的路径（用正斜杠 `/`，别用反斜杠）。
+2. `panel` 里的 `.vbs`、`.ps1` 文件里凡是出现 `D:\Tools\mihomo` 的地方，都换成新路径（用记事本的「全部替换」一次改完）。
+
+改完重新编译一次，再重新注册开机自启即可。
 
 ## 端口
 
