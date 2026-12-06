@@ -571,7 +571,7 @@ static class Program
         catch (Exception) { created = true; }
         if (!created)
         {
-            MessageBox.Show("游隼 Falcon已经在运行了，看右下角托盘图标（绿色小圆点）。", "游隼 Falcon", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("游隼 Falcon已经在运行了，看右下角托盘里的绿色隼形图标。", "游隼 Falcon", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         GC.KeepAlive(mutex);
