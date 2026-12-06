@@ -2007,7 +2007,7 @@ process.on('unhandledRejection', e => { log('unhandled: ' + (e && e.stack || e))
 
 server.on('error', e => {
   log('server error: ' + (e && e.code));
-  if (e && e.code === 'EADDRINUSE') { log('EADDRINUSE, will retry after backoff'); process.exit(3); }
+  if (e && e.code === 'EADDRINUSE') { log('panel already running on this port, exit'); process.exit(2); }
   process.exit(1);
 });
 try { fs.mkdirSync(path.join(DIR, 'logs'), { recursive: true }); } catch (e) {}

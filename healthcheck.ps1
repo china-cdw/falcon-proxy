@@ -19,12 +19,25 @@ function Code($url, $proxy) {
 }
 function ProxyOk { return ((Code 'https://cp.cloudflare.com/generate_204' 'http://127.0.0.1:10820') -eq '204') }
 function PanelOk { return ((Code 'http://127.0.0.1:10830/api/status' $null) -eq '200') }
+function TrayUp { return (@(Get-Process -Name 'Falcon').Count -gt 0) }
 
 $ok = ProxyOk
 if (-not $ok) { Start-Sleep -Seconds 15; $ok = ProxyOk }
 $p = PanelOk
-if ($ok -and $p) { W 'ok proxy=204 panel=200'; exit 0 }
-W ("bad proxy=" + $ok + " panel=" + $p)
+$tray = TrayUp
+if (-not $tray -and -not $p) {
+  # 面板都没起来时先等面板，免得托盘启动后又死
+  Start-Sleep -Seconds 3
+}
+if (-not $tray) {
+  W 'tray down -> start tray via task'
+  Start-Process -FilePath 'schtasks.exe' -ArgumentList '/Run', '/TN', 'DSH-MihomoTray' -WindowStyle Hidden
+  for ($i = 0; $i -lt 10 -and -not $tray; $i++) { Start-Sleep -Milliseconds 700; $tray = TrayUp }
+  W ('tray started=' + $tray)
+}
+if ($ok -and $p -and $tray) { W 'ok proxy=204 panel=200 tray=1'; exit 0 }
+W ("bad proxy=" + $ok + " panel=" + $p + " tray=" + $tray)
+if ($ok -and $p) { W 'only tray was down; core/panel untouched'; exit 0 }
 
 # 配置坏了先回滚，再重启；一次性失败不当真，已等过 15 秒复测
 $core = Get-Process -Name 'mihomo-windows-amd64' -ErrorAction SilentlyContinue
@@ -46,6 +59,8 @@ if (-not (PanelOk)) {
   $panelDir = Join-Path $dir 'panel'
   Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ('*' + (Join-Path $panelDir 'server.js') + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + (Join-Path $panelDir 'StartPanel.vbs') + '"') -WindowStyle Hidden
+  Start-Sleep -Seconds 5
+  if (-not (TrayUp)) { Start-Process -FilePath 'schtasks.exe' -ArgumentList '/Run', '/TN', 'DSH-MihomoTray' -WindowStyle Hidden }
 }
 
 Start-Sleep -Seconds 8
