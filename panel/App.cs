@@ -849,6 +849,9 @@ class MainForm : Form
         cConnCard.Controls.Add(bKill);
 
         Label t3 = U.Lbl("快捷操作", 11f, P.Text, 20, 428, 200, true);
+        // Lbl 默认高度至少 24（428..451），会压到 y=446 的按钮顶上：透明 Label 会用父容器底色
+        // 把这个区域重画一遍，于是「自动择优」左上角露出 6px 窗口底色。压到 18 正好收在按钮上方
+        t3.Height = 18;
         pageOv.Controls.Add(t3);
 
         btnAuto = U.Btn("自动择优（测延迟 + 测速，约 1-3 分钟）", 340, 42, P.Accent, Color.White);
