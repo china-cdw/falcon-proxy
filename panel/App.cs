@@ -664,7 +664,8 @@ class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(1040, 700);
-        MinimumSize = new Size(940, 640);
+        // 最小高度要保证「快速操作」按钮整行可见：再矮就会压到窗口底边
+        MinimumSize = new Size(940, 700);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = P.Bg;
         ForeColor = P.Text;
@@ -882,15 +883,21 @@ class MainForm : Form
         int W = pageOv.ClientSize.Width - 40;
         int gap = 14;
         int cw = (W - gap * 4) / 5;
-        if (cw < 148) { cw = 148; }
+        // 窗口窄时先收紧间距，再不行才缩卡片；绝不能像以前那样把 cw 夹到 148 硬撑，
+        // 那样 5 张卡总宽会超出可视区，最右边一张被窗口裁掉
+        if (cw < 150) { gap = 8; cw = (W - gap * 4) / 5; }
+        if (cw < 96) { cw = 96; }
+        // 卡片值随宽度换字号，避免「S-ddb9c650」被截成「S-ddb9c65」
+        Font vf = cw < 160 ? P.FB(11.5f) : P.FB(13f);
         for (int i = 0; i < 5; i++)
         {
             row1[i].Bounds = new Rectangle(20 + i * (cw + gap), 44, cw, 92);
-            row1[i].Controls[0].Width = cw - 32;
-            row1[i].Controls[1].Width = cw - 32;
+            row1[i].Controls[0].Width = cw - 26;
+            row1[i].Controls[1].Width = cw - 26;
+            row1[i].Controls[1].Font = vf;
         }
         int w2 = (W - gap * 2) / 3;
-        if (w2 < 190) { w2 = 190; }
+        if (w2 < 170) { w2 = 170; }
         for (int i = 0; i < 3; i++)
         {
             row2[i].Bounds = new Rectangle(20 + i * (w2 + gap), 190, w2, 92);
@@ -898,7 +905,7 @@ class MainForm : Form
             row2[i].Controls[1].Width = w2 - 32;
         }
         int w3 = (W - gap) / 2;
-        if (w3 < 260) { w3 = 260; }
+        if (w3 < 240) { w3 = 240; }
         cSubCard.Bounds = new Rectangle(24, 328, w3, 92);
         cSubCard.Controls[0].Width = w3 - 32;   // 卡片标题也要跟着缩放，否则窗口收窄时文字溢出卡片
         cSubCard.Controls[1].Width = w3 - 32;
@@ -912,6 +919,11 @@ class MainForm : Form
         // 两段说明合并到 note1（原来 note2 在 y=560，超出可视高度整段看不到）
         note1.Bounds = new Rectangle(24, 504, W, 76);
         note2.Bounds = new Rectangle(24, 582, W, 20);
+        // 内容总高约 610；窗口更矮时靠滚动条看下面的说明，不会被永久挡住
+        // 窗口太矮时说明文字会超出可视区：直接隐藏，而不是让用户看到被切掉的一半
+        bool tight = pageOv.ClientSize.Height < 560;
+        note1.Visible = !tight;
+        note2.Visible = !tight;
     }
 
     void BuildNodes()
