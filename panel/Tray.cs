@@ -6,6 +6,7 @@ using System.Management;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Linq;
 using System.Windows.Forms;
 
 class DarkTable : ProfessionalColorTable
@@ -41,7 +42,7 @@ class TrayCtx : ApplicationContext
         IntPtr h = f.Handle;
 
         menu = new ContextMenuStrip();
-        menu.Font = P.F(9.5f);
+        menu.Font = P.F(P.Body);
         menu.BackColor = P.Card;
         menu.ForeColor = P.Text;
         menu.Renderer = new ToolStripProfessionalRenderer(new DarkTable());
@@ -79,12 +80,21 @@ class TrayCtx : ApplicationContext
 
     void BuildMenu()
     {
-        for (int i = 0; i < menu.Items.Count; i++) { ToolStripItem oi = menu.Items[i]; if (oi != null) { oi.Dispose(); } }
+        for (int i = menu.Items.Count - 1; i >= 0; i--) { ToolStripItem oi = menu.Items[i]; if (oi != null) { oi.Dispose(); } }
         menu.Items.Clear();
         ToolStripMenuItem head = Item("系统代理：" + (data.ProxyOn ? "已开启" : "已关闭") + "    模式：" + ModeName(data.Mode), null);
-        head.Enabled = false;
-        head.Font = P.FB(9.5f);
+        // Enabled=false 的项在深色菜单里会被系统画成灰字，几乎不可读；
+        // 保持 Enabled=true 但不给点击动作，靠自定义渲染器显示正常色
+        head.Font = P.FB(P.Body);
+        head.ForeColor = P.Text;
         menu.Items.Add(head);
+        if (data.Busy)
+        {
+            ToolStripMenuItem bs = Item("后台正在测速…", null);
+            bs.Font = P.F(P.Tiny);
+            bs.ForeColor = P.Warn;
+            menu.Items.Add(bs);
+        }
         if (lastError != "")
         {
             ToolStripMenuItem er = Item("后台异常：" + lastError, null);
@@ -185,17 +195,21 @@ class TrayCtx : ApplicationContext
             }
             catch (Exception ex)
             {
+                // 鉴权失败（403）说明面板还活着，只是令牌对不上；
+                // 这种情况下重启面板没有意义，反而会陷入"重启→还是 403"的死循环。
+                bool authFail = ex.Message != null && ex.Message.IndexOf("missing token") >= 0;
                 try
                 {
                     form.BeginInvoke((MethodInvoker)delegate
                     {
-                        lastError = ex.Message;
+                        lastError = authFail ? "令牌不一致，请重启客户端" : ex.Message;
                         ni.Icon = Ico.Bad;
-                        ni.Text = Clip("游隼 Falcon\n后台没响应", 63);
+                        ni.Text = Clip("游隼 Falcon\n" + (authFail ? "令牌不一致" : "后台没响应"), 63);
                     });
                 }
                 catch (Exception) { }
-                EnsureBackend();
+                // 鉴权失败不重启面板：它没坏，重启也没用，只会反复重启
+                if (!authFail) { EnsureBackend(); }
             }
             finally { polling = false; }
         });
@@ -203,7 +217,8 @@ class TrayCtx : ApplicationContext
 
     void OnData()
     {
-        ni.Icon = data.ProxyOn ? Ico.Good : Ico.Off;
+        // 忙碌（测速/择优中）用黄色图标，让用户不悬停也能看出后台正在干活
+        ni.Icon = data.Busy ? Ico.Warn : (data.ProxyOn ? Ico.Good : Ico.Off);
         string t = "游隼 Falcon\n代理 " + (data.ProxyOn ? "开" : "关") + " · " + ModeName(data.Mode) + "\n主出口 " + (data.MainNow == "" ? "-" : data.MainNow) + (data.Busy ? "\n测试中…" : "");
         ni.Text = Clip(t, 63);
         if (form.Visible) { form.Apply(data); }
@@ -264,7 +279,8 @@ class TrayCtx : ApplicationContext
 
     void SetGroupNode(string group, string name)
     {
-        Run("切换出口", delegate { return Api.Post("/api/select", "{\"group\":\"" + group + "\",\"name\":\"" + name + "\"}", 90000); },
+        string body = "{\"group\":" + J.Q(group) + ",\"name\":" + J.Q(name) + "}";
+        Run("切换出口", delegate { return Api.Post("/api/select", body, 90000); },
             delegate(string r)
             {
                 if (r.IndexOf("\"ok\":true") < 0) { Balloon("切换失败", Err(r)); }
@@ -332,26 +348,84 @@ class TrayCtx : ApplicationContext
         ThreadPool.QueueUserWorkItem(delegate
         {
             KillServer();
-            Thread.Sleep(1200);
+            // 等 10830 端口真正释放，否则新起的 server.js 会 EADDRINUSE 退出并被 VBS 退避 30 秒
+            for (int i = 0; i < 15; i++)
+            {
+                Thread.Sleep(400);
+                try { if (!PortInUse(10830)) break; } catch (Exception) { }
+            }
             StartPanel();
+            // 只重启面板，不动内核（内核由 StartMihomo.vbs 守护）；
+            // 但要确认内核还在，不在则补拉起，否则"代理不会中断"是假的
+            try { if (!CoreUp()) StartCore(); } catch (Exception) { }
         });
     }
 
     static void KillServer()
     {
+        // 只终止本程序的面板进程；内核由 StartMihomo.vbs 守护，不在这里杀
         try
         {
+            string pf = Path.Combine(FDir.Panel, "server.pid");
+            string txt = "";
+            try { txt = File.ReadAllText(pf).Trim(); } catch (Exception) { }
+            int pid;
+            if (int.TryParse(txt, out pid) && pid > 0)
+            {
+                try
+                {
+                    Process p = Process.GetProcessById(pid);
+                    // 必须同时满足：进程名是 node、命令行含本目录的 server.js，避免 PID 复用误杀
+                    if (string.Equals(p.ProcessName, "node", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string cl = "";
+                        try { cl = new ManagementObjectSearcher("select CommandLine from Win32_Process where ProcessId=" + pid).Get().OfType<ManagementBaseObject>().Select(o => Convert.ToString(o["CommandLine"])).FirstOrDefault() ?? ""; } catch (Exception) { }
+                        string srv = Path.Combine(FDir.Panel, "server.js");
+                        if (cl.IndexOf(srv, StringComparison.OrdinalIgnoreCase) >= 0) p.Kill();
+                    }
+                }
+                catch (Exception) { }
+                try { File.Delete(pf); } catch (Exception) { }
+            }
+        }
+        catch (Exception) { }
+        // 兜底：命令行仍严格匹配本安装目录下的 server.js
+        try
+        {
+            string srv = Path.Combine(FDir.Panel, "server.js");
             ManagementObjectSearcher q = new ManagementObjectSearcher("select ProcessId,CommandLine from Win32_Process where Name='node.exe'");
             foreach (ManagementBaseObject raw in q.Get())
             {
                 string cl = Convert.ToString(raw["CommandLine"]);
-                if (cl != null && cl.IndexOf("server.js", StringComparison.OrdinalIgnoreCase) >= 0 && cl.IndexOf(FDir.Root, StringComparison.OrdinalIgnoreCase) >= 0)
+                if (cl != null && cl.IndexOf(srv, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     try { Process.GetProcessById(Convert.ToInt32(raw["ProcessId"])).Kill(); } catch (Exception) { }
                 }
             }
         }
         catch (Exception) { }
+    }
+
+    static bool PortInUse(int port)
+    {
+        try
+        {
+            string cmd = "netstat -ano -p TCP";
+            string outp = "";
+            using (System.Diagnostics.Process pr = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c " + cmd) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true }))
+            {
+                outp = pr.StandardOutput.ReadToEnd();
+                pr.WaitForExit(5000);
+            }
+            foreach (string line in outp.Split('\n'))
+            {
+                if (line.IndexOf(":" + port.ToString(), StringComparison.OrdinalIgnoreCase) < 0) continue;
+                string[] ps = line.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (ps.Length >= 4 && ps[3].ToUpperInvariant() == "LISTENING") return true;
+            }
+            return false;
+        }
+        catch (Exception) { return false; }
     }
 
     DateTime lastHeal = DateTime.MinValue;
@@ -393,7 +467,7 @@ class TrayCtx : ApplicationContext
         psi.WorkingDirectory = FDir.Panel;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
-        try { Process.Start(psi); } catch (Exception) { }
+        try { Process p = Process.Start(psi); if (p != null) { try { File.WriteAllText(Path.Combine(FDir.Panel, "server.pid"), p.Id.ToString()); } catch (Exception) { } } } catch (Exception) { }
     }
 
     void StartCore()
@@ -405,7 +479,7 @@ class TrayCtx : ApplicationContext
         psi.WorkingDirectory = FDir.Root;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
-        try { Process.Start(psi); } catch (Exception) { }
+        try { Process p = Process.Start(psi); if (p != null) { try { File.WriteAllText(Path.Combine(FDir.Root, "core.pid"), p.Id.ToString()); } catch (Exception) { } } } catch (Exception) { }
     }
 
     void RunSilent(string cmd)

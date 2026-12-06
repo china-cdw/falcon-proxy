@@ -1,6 +1,9 @@
-$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument '"D:\Tools\mihomo\panel\StartPanel.vbs"'
+﻿$ErrorActionPreference = 'Stop'
+$panelSrc = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $panelSrc
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Join-Path $panelSrc 'StartPanel.vbs') + '"') -WorkingDirectory $panelSrc
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-Unregister-ScheduledTask -TaskName "DSH-MihomoPanel" -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName "DSH-MihomoPanel" -Action $action -Trigger $trigger -Settings $settings -Description "mihomo node picker panel" | Out-Null
-Write-Output "registered"
+$p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $action -Trigger $trigger -Settings $settings -Principal $p -Force | Out-Null
+Write-Output ('registered panel: ' + $panelSrc)

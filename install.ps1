@@ -8,6 +8,7 @@ $panelDst = Join-Path $dst 'panel'
 Write-Host ''
 Write-Host '=== 游隼 Falcon 安装 ===' -ForegroundColor Cyan
 Write-Host ('安装目录：' + $dst)
+Write-Host '本程序会注册开机自启任务（当前用户权限），并在你点「开启代理」时临时修改系统代理设置，退出或关闭时会还原。' -ForegroundColor Yellow
 
 if (Get-Process -Name 'Falcon' -ErrorAction SilentlyContinue) {
   Write-Host '游隼正在运行。请先到右下角托盘图标右键 → 退出，再重新运行安装。' -ForegroundColor Yellow
@@ -15,76 +16,80 @@ if (Get-Process -Name 'Falcon' -ErrorAction SilentlyContinue) {
   exit 1
 }
 
+# 升级：先停掉本项目的后台进程，避免文件占用和半更新
+foreach ($t in 'DSH-MihomoPanel', 'DSH-MihomoCore', 'DSH-MihomoTray', 'DSH-MihomoHealth') {
+  Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+}
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*server.js*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='mihomo-windows-amd64.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2
+
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 New-Item -ItemType Directory -Force -Path $panelDst | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $dst 'logs') | Out-Null
 
 # 只覆盖程序文件，保留用户的配置和节点（旧版本升级不丢数据）
-$rootFiles = @('Falcon.exe', 'node.exe', 'StartMihomo.vbs', '_restart_core.ps1', 'fix_proxy.bat', '使用说明.txt')
+$rootFiles = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'StartMihomo.vbs', '_restart_core.ps1', 'fix_proxy.bat', 'healthcheck.ps1', 'install_health.ps1', 'set_proxy.ps1', 'uninstall.ps1', '使用说明.txt')
 foreach ($f in $rootFiles) {
   $p = Join-Path $src $f
   if (Test-Path $p) { Copy-Item $p $dst -Force }
 }
-$keep = @('nodes.json', 'state.json', 'subs.json', 'sub.json', 'results.json', 'token.txt', 'secret.txt', 'server.log', 'server.log.1', 'desk.log')
+$keep = @('nodes.json', 'state.json', 'subs.json', 'sub.json', 'results.json', 'rules.json', 'guard.json', 'token.txt', 'secret.txt', 'server.log', 'server.log.1', 'desk.log')
+# 升级前清掉过期 PID 文件：留着会让托盘按旧 PID 误杀无关进程
+foreach ($pf in @((Join-Path $panelDst 'server.pid'), (Join-Path $dst 'core.pid'))) { Remove-Item $pf -Force -ErrorAction SilentlyContinue }
 Get-ChildItem $panelSrc -File | Where-Object { $keep -notcontains $_.Name } | ForEach-Object {
   Copy-Item $_.FullName $panelDst -Force
 }
 
-# 内核（mihomo 本体）没带的话，自动从 GitHub 下载
+# 内核：优先用发布包自带的；没有则联网下载并校验 SHA256
+$CORE_VER = 'v1.19.34'
+$CORE_SHA = 'f6b855de8722781caea62686f0301f89625fc558d48c1103ffdd98dad7f7f488'
 $core = Join-Path $dst 'mihomo-windows-amd64.exe'
 if (-not (Test-Path $core)) {
-  Write-Host '第一次安装：正在下载代理内核（约 15 MB）…'
-  try {
-    $api = 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest'
-    $proxy = ''
-    $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-    if ($ie -and $ie.ProxyEnable -eq 1 -and $ie.ProxyServer) {
-      $proxy = $ie.ProxyServer
-      if ($proxy -notlike 'http*') { $proxy = 'http://' + $proxy }
+  if (-not $CORE_SHA) {
+    Write-Host '' 
+    Write-Host '安装包内没有内核，且未配置校验值。请下载官方内核放进本目录后重跑安装：' -ForegroundColor Yellow
+    Write-Host '  https://github.com/MetaCubeX/mihomo/releases/tag/' + $CORE_VER
+    Write-Host ('  解压后改名为 mihomo-windows-amd64.exe，放到 ' + $dst)
+  } else {
+    Write-Host ('第一次安装：正在下载内核 ' + $CORE_VER + '（约 22 MB）并校验…')
+    try {
+      $url = 'https://github.com/MetaCubeX/mihomo/releases/download/' + $CORE_VER + '/mihomo-windows-amd64-' + $CORE_VER + '.zip'
+      $tmp = Join-Path $env:TEMP ('falcon-core-' + [guid]::NewGuid().ToString('N') + '.zip')
+      Invoke-WebRequest -Uri $url -OutFile $tmp -TimeoutSec 300 -UseBasicParsing
+      $hash = (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLowerInvariant()
+      if ($hash -ne $CORE_SHA.ToLowerInvariant()) { throw ('内核校验失败：期望 ' + $CORE_SHA + '，实际 ' + $hash) }
+      $unz = Join-Path $env:TEMP ('falcon-core-' + [guid]::NewGuid().ToString('N'))
+      Expand-Archive -Path $tmp -DestinationPath $unz -Force
+      $exe = Get-ChildItem $unz -Filter 'mihomo*.exe' -Recurse | Select-Object -First 1
+      if (-not $exe) { throw '解压后没找到 exe' }
+      Copy-Item $exe.FullName $core -Force
+      Remove-Item $tmp, $unz -Recurse -Force -ErrorAction SilentlyContinue
+      Write-Host ('内核已就位并通过校验：' + $core)
+    } catch {
+      Write-Host ('内核下载或校验失败：' + $_.Exception.Message) -ForegroundColor Yellow
+      Write-Host '请手动下载官方内核放进本目录后重跑安装。' -ForegroundColor Yellow
     }
-    $rel = $null
-    try { $rel = Invoke-RestMethod -Uri $api -TimeoutSec 40 -Headers @{ 'User-Agent' = 'FalconInstaller' } } catch {
-      if ($proxy) { $rel = Invoke-RestMethod -Uri $api -TimeoutSec 40 -Headers @{ 'User-Agent' = 'FalconInstaller' } -Proxy $proxy } else { throw }
-    }
-    $asset = $rel.assets | Where-Object { $_.name -like 'mihomo-windows-amd64-*.zip' } | Select-Object -First 1
-    if (-not $asset) { throw '没找到 Windows 内核文件' }
-    $tmp = Join-Path $env:TEMP ('falcon-core-' + [guid]::NewGuid().ToString('N') + '.zip')
-    try { Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -TimeoutSec 300 -UseBasicParsing } catch {
-      if (-not $proxy) { throw }
-      Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -TimeoutSec 300 -UseBasicParsing -Proxy $proxy
-    }
-    $unz = Join-Path $env:TEMP ('falcon-core-' + [guid]::NewGuid().ToString('N'))
-    Expand-Archive -Path $tmp -DestinationPath $unz -Force
-    $exe = Get-ChildItem $unz -Filter 'mihomo*.exe' -Recurse | Select-Object -First 1
-    if (-not $exe) { throw '解压后没找到 exe' }
-    Copy-Item $exe.FullName $core -Force
-    Remove-Item $tmp, $unz -Recurse -Force
-    Write-Host ('内核已就位：' + $core)
-  } catch {
-    Write-Host ''
-    Write-Host '内核下载失败（可能是网络问题）。不影响安装，但要手动补一个文件：' -ForegroundColor Yellow
-    Write-Host '  1. 用浏览器打开 https://github.com/MetaCubeX/mihomo/releases/latest'
-    Write-Host '  2. 下载名字带 windows-amd64 的 zip，解压'
-    Write-Host ('  3. 把里面的 exe 改名为 mihomo-windows-amd64.exe，放进 ' + $dst)
-    Write-Host '  4. 再重新运行一次本安装脚本'
-    Write-Host ''
   }
 }
 
-# 开机自启：后台面板 + 托盘
+# 开机自启：当前用户权限（非最高权限，避免提权面）
 $trg = New-ScheduledTaskTrigger -AtLogOn
 $panelAct = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Join-Path $panelDst 'StartPanel.vbs') + '"') -WorkingDirectory $panelDst
 $coreAct = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Join-Path $dst 'StartMihomo.vbs') + '"') -WorkingDirectory $dst
 $trayAct = New-ScheduledTaskAction -Execute (Join-Path $dst 'Falcon.exe') -WorkingDirectory $dst
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 try {
-  Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $panelAct -Trigger $trg -RunLevel Highest -Force | Out-Null
-  Register-ScheduledTask -TaskName 'DSH-MihomoCore' -Action $coreAct -Trigger $trg -RunLevel Highest -Force | Out-Null
-  Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -RunLevel Highest -Force | Out-Null
+  Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $panelAct -Trigger $trg -Principal $principal -Force | Out-Null
+  Register-ScheduledTask -TaskName 'DSH-MihomoCore' -Action $coreAct -Trigger $trg -Principal $principal -Force | Out-Null
+  Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -Principal $principal -Force | Out-Null
 } catch {
-  Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $panelAct -Trigger $trg -Force | Out-Null
-  Register-ScheduledTask -TaskName 'DSH-MihomoCore' -Action $coreAct -Trigger $trg -Force | Out-Null
-  Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -Force | Out-Null
+  Write-Host ('注册自启任务失败：' + $_.Exception.Message) -ForegroundColor Yellow
 }
+
+# 记录实际安装目录，供卸载脚本读取（自定义 -Dir 时也能找到）
+try { Set-Content -Path (Join-Path $dst 'install_dir.txt') -Value $dst -Encoding UTF8 } catch { }
 
 # 桌面快捷方式
 $ws = New-Object -ComObject WScript.Shell
@@ -97,14 +102,19 @@ $lnk.Save()
 Write-Host '启动后台…'
 Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + (Join-Path $panelDst 'StartPanel.vbs') + '"')
 Start-Sleep -Seconds 3
-if (Test-Path (Join-Path $dst 'mihomo-windows-amd64.exe')) {
+if (Test-Path $core) {
   Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'StartMihomo.vbs') + '"')
   Start-Sleep -Seconds 2
 }
 Start-Process -FilePath (Join-Path $dst 'Falcon.exe')
+Start-Sleep -Seconds 2
 
 Write-Host ''
-Write-Host '装好了。' -ForegroundColor Green
+if (-not (Test-Path $core)) {
+  Write-Host '注意：内核尚未就位，代理功能不可用。请按上面的说明手动放入内核。' -ForegroundColor Yellow
+} else {
+  Write-Host '装好了。' -ForegroundColor Green
+}
 Write-Host '右下角会看到绿色小圆点，就是它在工作。'
 Write-Host '第一次用：右键托盘图标 → 打开面板 → 在「订阅」里粘贴你的订阅地址 → 保存。'
 Write-Host ''

@@ -4,6 +4,12 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const net = require('net');
+// 系统命令一律用绝对路径，避免程序从共享目录/U盘运行时被同目录同名程序劫持
+const SYS_DIR = process.env.WINDIR ? path.join(process.env.WINDIR, 'System32') : 'C:\\Windows\\System32';
+const CURL_EXE = path.join(SYS_DIR, 'curl.exe');
+const REG_EXE = path.join(SYS_DIR, 'reg.exe');
+const PS_EXE = path.join(process.env.WINDIR ? process.env.WINDIR : 'C:\\Windows', 'System32\\WindowsPowerShell', 'v1.0', 'powershell.exe');
 const { execFile } = require('child_process');
 
 const DIR = path.resolve(__dirname, '..');
@@ -27,13 +33,45 @@ const TEST_URL = 'https://www.gstatic.com/generate_204';
 const HEAL_URL = 'https://api.ipify.org';
 const G_STREAM = '流媒体', G_MAIN = '主出口', G_POOL = '并发池', G_LOGIN = '登录出口', G_LOGINPOOL = '登录池', G_TEST = '测速出口', G_OUT = '出口';
 
-function log(s) { try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 2097152) fs.renameSync(LOG, LOG + '.1'); fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n'); } catch (e) {} }
+function log(s) {
+  try {
+    // 轮转：保留 3 代；先清理最旧一代，避免占用时整段失败
+    try {
+      if (fs.existsSync(LOG) && fs.statSync(LOG).size > 2097152) {
+        try { fs.unlinkSync(LOG + '.3'); } catch (e) {}
+        try { fs.renameSync(LOG + '.2', LOG + '.3'); } catch (e) {}
+        try { fs.renameSync(LOG + '.1', LOG + '.2'); } catch (e) {}
+        fs.renameSync(LOG, LOG + '.1');
+      }
+    } catch (e) { /* 轮转失败不影响写日志 */ }
+    fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n');
+  } catch (e) { /* 目录只读时无法写日志，保持服务可用 */ }
+}
 function readJson(p, def) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return def; } }
 function writeAtomic(p, s) { const t = p + '.tmp'; fs.writeFileSync(t, s); fs.renameSync(t, p); }
+// 收紧敏感文件权限：默认继承的 ACL 会让同机其他认证用户读取令牌与节点凭据
+function currentUser() {
+  try { return require('child_process').execFileSync('whoami.exe', [], { encoding: 'utf8', windowsHide: true, timeout: 8000 }).trim(); }
+  catch (e) { return (process.env.USERDOMAIN || '') + '\\' + (process.env.USERNAME || ''); }
+}
+function lockFile(f) {
+  try {
+    if (!fs.existsSync(f)) return;
+    const u = currentUser();
+    if (!u) return;
+    require('child_process').execFileSync('icacls.exe', [f, '/inheritance:r', '/grant:r', u + ':F'],
+      { stdio: 'ignore', windowsHide: true, timeout: 10000 });
+  } catch (e) { /* 权限收紧失败不应影响服务启动 */ }
+}
+// 错误信息里可能夹带完整订阅地址，脱敏后再展示/落盘
+function safeErr(s) {
+  return String(s || '').slice(0, 120).replace(/https?:\/\/[^\s"'<>]+/gi, m => maskSub(m));
+}
 function ensureToken(f, bytes) {
-  try { const t = fs.readFileSync(f, 'utf8').trim(); if (t) return t; } catch (e) {}
+  try { const t = fs.readFileSync(f, 'utf8').trim(); if (t) { lockFile(f); return t; } } catch (e) {}
   const t = crypto.randomBytes(bytes).toString('hex');
   writeAtomic(f, t);
+  lockFile(f);
   return t;
 }
 const TOKEN = ensureToken(TOKENF, 16);
@@ -133,9 +171,93 @@ function readSub() {
     updated: Number(o.updated) || 0, info: o.info || null, url: items.length ? items[0].url : '' };
 }
 function saveSub(o) { writeAtomic(SUBFILE, JSON.stringify({ version: 2, items: o.items || [], names: o.names || [], manual: o.manual || [], updated: o.updated || 0, info: o.info || null }, null, 2)); }
+// 判断当前进程是否有管理员权限（TUN 建虚拟网卡需要）
+function isAdmin() {
+  try {
+    require('child_process').execFileSync('net.exe', ['session'], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+    return true; // net session 成功即表示是管理员
+  } catch (e) { return false; }
+}
 function maskSub(u) {
   const s = String(u || '');
-  try { const x = new URL(s); const t = x.searchParams.get('token'); if (t) x.searchParams.set('token', t.slice(0, 4) + '***' + t.slice(-2)); return x.toString(); } catch (e) { return s.slice(0, 60); }
+  try {
+    const x = new URL(s);
+    // 只保留协议+主机，path 与 query 可能含订阅密钥，一律不外泄
+    return x.protocol + '//' + x.host + '/***';
+  } catch (e) { return '<无效地址>'; }
+}
+// 拒绝私网/回环/链路本地/元数据地址，防 SSRF
+function isPrivateIP(ip) {
+  let s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase();
+  // IPv4 映射的 IPv6：取末段再判一次
+  const m4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (m4) s = m4[1];
+  const v4 = net.isIP(s) === 4;
+  const v6 = net.isIP(s) === 6;
+  if (v4) return isPrivateV4(s.split('.').map(Number));
+  if (v6) {
+    if (s === '::1' || s === '::') return true;
+    const head = parseInt(s.split(':')[0] || '0', 16) || 0;
+    if ((head & 0xfe00) === 0xfc00) return true;   // fc00::/7 唯一本地地址
+    if ((head & 0xffc0) === 0xfe80) return true;   // fe80::/10 链路本地
+    return false;
+  }
+  // 非标准写法：十进制 / 八进制 / 十六进制 IP，转成数值后按 IPv4 规则判
+  // 点分形式（0177.0.0.1、0x7f.0.0.1、0177.1 等混合进制）
+  if (/^\d+(\.\d+){1,3}$/.test(s) || /^0x[0-9a-f]+(\.[0-9a-fx]+){1,3}$/i.test(s)) {
+    const parts = s.split('.').map(x => {
+      if (/^0x/i.test(x)) return parseInt(x.slice(2), 16);
+      if (/^0[0-7]+$/.test(x)) return parseInt(x, 8);
+      return parseInt(x, 10);
+    });
+    // 少于四段按旧式 a.b.c.d 规则补齐（a=高字节）
+    while (parts.length < 4) parts.unshift(0);
+    if (parts.length !== 4 || parts.some(n => !isFinite(n) || n < 0 || n > 255)) return true;
+    return isPrivateV4(parts);
+  }
+  if (/^(0x[0-9a-f]+|[0-7]+|\d+)$/i.test(s)) {
+    let n;
+    if (/^0x/i.test(s)) n = parseInt(s.slice(2), 16);
+    else if (/^0[0-7]+$/.test(s)) n = parseInt(s, 8);
+    else n = parseInt(s, 10);
+    if (!isFinite(n) || n < 0) return true;
+    const u = n >>> 0;
+    return isPrivateV4([(u >>> 24) & 255, (u >>> 16) & 255, (u >>> 8) & 255, u & 255]);
+  }
+  return false;
+}
+function isPrivateV4(p) {
+  const a = p[0], b = p[1];
+  if (a === 127 || a === 0 || a === 10) return true;
+  if (a === 169 && b === 254) return true;                 // 链路本地/云元数据
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;       // CGNAT
+  return false;
+}
+function safeSubUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch (e) { return { bad: true }; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { bad: true };
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return { bad: true };
+  // 主机名本身先把各种 IP 编码拦掉
+  if (isPrivateIP(host)) return { bad: true, reason: 'private' };
+  if (/^(localhost|localhost\.localdomain|metadata\.googleapis\.com|metadata\.goog\.com)$/.test(host)) return { bad: true, reason: 'private' };
+  return { ok: true, url: u.toString(), host: host };
+}
+// DNS 解析后逐条校验：防域名指向内网 + DNS rebinding。用 --connect-to 固定已校验 IP。
+function resolveSafe(u, cb) {
+  if (isPrivateIP(u.hostname.replace(/^\[|\]$/g, ''))) return cb({ bad: true, reason: 'private' });
+  const dns = require('dns');
+  dns.lookup(u.hostname, { all: true }, (err, addrs) => {
+    if (err || !addrs || !addrs.length) return cb({ bad: true, reason: 'dns' });
+    for (const a of addrs) if (isPrivateIP(a.address)) return cb({ bad: true, reason: 'private' });
+    const ip = addrs[0].address;
+    // 端口必须用 URL 实际端口，否则非标端口（如 :8080）会让 --connect-to 匹配失效
+    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+    cb({ ok: true, ip: ip, connectTo: u.hostname + ':' + port + ':' + ip + ':' + port });
+  });
 }
 function subDecode(text) {
   const raw = String(text || '').replace(/^\uFEFF/, '').trim();
@@ -379,20 +501,55 @@ function probeUserInfo(url, cb) {
   curlSub(url, false, r => { cb(parseUserInfo(r.headers)); }, CLASHUA);
 }
 function curlSub(url, viaProxy, cb, ua) {
+  const chk = safeSubUrl(url);
+  if (chk.bad) { cb({ err: new Error('bad url'), stderr: '订阅地址不合法或指向内网' }); return; }
   const tag = process.pid + '.' + Date.now() + '.' + Math.floor(Math.random() * 1e6);
   const hdr = path.join(PANEL, 'sub.hdr.' + tag + '.tmp'), bod = path.join(PANEL, 'sub.body.' + tag + '.tmp');
-  const args = ['-sS', '--noproxy', '*', '-L', '--max-time', '30', '--max-redirs', '5',
-    '--proto', '=https,http', '--proto-redir', '=https,http', '--max-filesize', '5242880',
-    '-A', ua || SUBUA, '-H', 'Accept: */*', '-D', hdr, '-o', bod];
-  if (viaProxy) args.push('-x', 'http://127.0.0.1:' + MIXED_PORT);
-  args.push(url);
-  execFile('curl.exe', args, { timeout: 40000 }, (err, so, se) => {
-    let bodyText = '', headText = '';
-    try { bodyText = fs.readFileSync(bod, 'utf8'); } catch (e) {}
-    try { headText = fs.readFileSync(hdr, 'utf8'); } catch (e) {}
-    try { fs.unlinkSync(bod); } catch (e) {}
-    try { fs.unlinkSync(hdr); } catch (e) {}
-    cb({ err: err, stderr: String(se || ''), body: bodyText, headers: headText });
+  // 提前返回时也要清掉 curl 留下的临时文件，否则会越积越多
+  const cleanup = () => { try { fs.unlinkSync(bod); } catch (e) {} try { fs.unlinkSync(hdr); } catch (e) {} };
+  // 先 DNS 解析并确认是公网 IP；重定向手动逐跳校验，防止 redirect 打到内网
+  resolveSafe(chk, resolved => {
+    if (resolved.bad) { cb({ err: new Error('unsafe host'), stderr: resolved.reason === 'private' ? '订阅地址指向内网' : '域名解析失败' }); return; }
+    const targets = [{ url: chk.url, connectTo: resolved.connectTo }];
+    let hop = 0, lastHeaders = '';
+    const step = () => {
+      const cur = targets[targets.length - 1];
+      const args = ['-sS', '--noproxy', '*', '--max-time', '30', '--max-redirs', '0',
+        '--proto', '=https,http', '--proto-redir', '=https,http', '--max-filesize', '5242880',
+        '-A', ua || SUBUA, '-H', 'Accept: */*', '-D', hdr, '-o', bod];
+      // 直连时用 --connect-to 固定已校验 IP，防 DNS rebinding；走代理时由代理解析
+      if (viaProxy) args.push('-x', 'http://127.0.0.1:' + MIXED_PORT);
+      else args.push('--connect-to', cur.connectTo);
+      args.push(cur.url);
+      execFile(CURL_EXE, args, { timeout: 40000 }, (err, so, se) => {
+        let headText = '';
+        try { headText = fs.readFileSync(hdr, 'utf8'); } catch (e) {}
+        if (headText) lastHeaders = headText;
+        // 解析 3xx Location，逐跳校验目标
+        let loc = '';
+        const lm = /^location:\s*(\S+)/im.exec(headText.replace(/\r/g, ''));
+        if (lm && !err && hop < 5) {
+          try { loc = new URL(lm[1], cur.url).toString(); } catch (e) { loc = ''; }
+        }
+        if (loc) {
+          const next = safeSubUrl(loc);
+          if (next.bad) { cleanup(); cb({ err: new Error('unsafe redirect'), stderr: '订阅跳转到了内网地址' }); return; }
+          hop++;
+          resolveSafe(next, rr => {
+            if (rr.bad) { cleanup(); cb({ err: new Error('unsafe redirect'), stderr: '订阅跳转目标不安全' }); return; }
+            targets.push({ url: next.url, connectTo: rr.connectTo });
+            step();
+          });
+          return;
+        }
+        let bodyText = '';
+        try { bodyText = fs.readFileSync(bod, 'utf8'); } catch (e) {}
+        try { fs.unlinkSync(bod); } catch (e) {}
+        try { fs.unlinkSync(hdr); } catch (e) {}
+        cb({ err: err, stderr: String(se || ''), body: bodyText, headers: lastHeaders });
+      });
+    };
+    step();
   });
 }
 function fetchSubNodes(url, cb) {
@@ -536,7 +693,7 @@ function refreshSubs(opts, cb) {
     const it = items[i++];
     fetchSubNodes(it.url, r2 => {
       it.lastTry = Date.now();
-      if (r2 && r2.nodes) { it.lastErr = ''; } else { it.lastErr = String((r2 && (r2.err || r2.error)) || '下载失败').slice(0, 120); }
+      if (r2 && r2.nodes) { it.lastErr = ''; } else { it.lastErr = safeErr((r2 && (r2.err || r2.error)) || '下载失败'); }
       out.push({ it: it, r: r2 });
       next();
     });
@@ -703,9 +860,14 @@ function buildConfig(selected, modeOverride) {
     '  - MATCH,' + G_OUT,
   ].join('\n');
   return [
-    'mixed-port: 10820',
+    'mixed-port: ' + MIXED_PORT,
     'allow-lan: ' + (st0.allowLan ? 'true' : 'false'),
     ...(st0.allowLan ? [] : ['bind-address: 127.0.0.1']),
+    // 局域网共享必须带认证，否则同网段任何人可借用出口并探测内网。
+    // skip-auth-prefixes 放行本机 loopback：本机系统代理、浏览器和内部自检不带凭据也能用，
+    // 只有从局域网访问的来客才需要用户名密码。
+    ...(st0.allowLan ? ['authentication:', '  - "falcon:' + SECRET + '"',
+      'skip-auth-prefixes:', '  - "127.0.0.1/8"', '  - "::1/128"'] : []),
     'mode: ' + useMode,
     'log-level: warning',
     'log-file: ' + DIR + '/logs/mihomo.log',
@@ -851,7 +1013,7 @@ function rollbackJob(job, why, done) {
 // ---- 一键自救：通就不动；不通依次「重启核心 → 逐个换出口」----
 function quickProbe(cb) {
   // 走 MATCH -> 主出口，和用户实际流量同一条线；gstatic 走的是登录出口，测不准
-  execFile('curl.exe', ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
+  execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
     '-x', 'http://127.0.0.1:' + MIXED_PORT, HEAL_URL], { timeout: 12000 }, (err, stdout) => {
     const c = String(stdout || '').trim();
     cb(!err && (c === '200' || c === '204'));
@@ -878,7 +1040,7 @@ function heal(cb) {
   quickProbe(ok => {
     if (ok) { steps.push('网络本来是通的，没动任何设置'); return done(true); }
     steps.push('代理不通，正在重启核心');
-    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, '_restart_core.ps1')], { timeout: 30000 }, () => {
+    execFile(PS_EXE, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, '_restart_core.ps1')], { timeout: 30000 }, () => {
       setTimeout(() => quickProbe(ok2 => {
         if (ok2) { steps.push('重启核心后已恢复'); return done(true); }
         const list = healCandidates();
@@ -920,7 +1082,7 @@ function probe(cb) {
     let attempt = 0;
     const tryTraffic = () => {
       attempt++;
-      execFile('curl.exe', ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '10',
+      execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '10',
         '-x', 'http://127.0.0.1:' + MIXED_PORT, TEST_URL], { timeout: 14000 },
         (err, stdout) => {
           const c2 = String(stdout || '').trim();
@@ -978,7 +1140,7 @@ function persistHead(force, tries) {
 function speedOne(name, cb) {
   setGroup(G_TEST, name, (e, code) => {
     if (e || code !== 204) return cb({ error: 'switch failed' });
-    execFile('curl.exe', ['-s', '--noproxy', '*', '--max-time', '6', '-x', 'http://127.0.0.1:' + SPEED_PORT,
+    execFile(CURL_EXE, ['-s', '--noproxy', '*', '--max-time', '6', '-x', 'http://127.0.0.1:' + SPEED_PORT,
       '-o', 'NUL', '-w', '%{size_download} %{time_total}', SPEED_URL],
       { timeout: 20000 }, (err, stdout) => {
         const parts = String(stdout || '').trim().split(/\s+/);
@@ -1204,7 +1366,12 @@ function body(req, cb) {
 }
 
 function allowedHost(req) { const h = String(req.headers.host || ''); return h === '127.0.0.1:' + PORT || h === 'localhost:' + PORT; }
-function hasToken(req) { return String(req.headers['x-panel'] || '') === TOKEN; }
+// 令牌校验：桌面客户端用 X-Panel 头；网页面板用 HttpOnly Cookie（页面 JS 读不到令牌）
+function hasToken(req) {
+  if (String(req.headers['x-panel'] || '') === TOKEN) return true;
+  const m = /(?:^|;\s*)falcon=([^;]+)/.exec(String(req.headers.cookie || ''));
+  return !!m && m[1] === TOKEN;
+}
 
 let statusCache = { at: 0, data: null };
 function lanIPs() {
@@ -1248,13 +1415,13 @@ function gatherStatus(cb) {
   };
   api('GET', '/proxies/' + encodeURIComponent(G_MAIN), null, (e, c, b) => { try { now = JSON.parse(b || '{}').now || ''; } catch (x) {} fin(); });
   api('GET', '/proxies/' + encodeURIComponent(G_STREAM), null, (e, c, b) => { try { live = JSON.parse(b || '{}').now || ''; } catch (x) {} fin(); });
-  execFile('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'], { timeout: 2000 }, (er, so) => { on = /ProxyEnable\s+REG_DWORD\s+0x1/i.test(String(so || '')); fin(); });
+  execFile(REG_EXE, ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'], { timeout: 2000 }, (er, so) => { on = /ProxyEnable\s+REG_DWORD\s+0x1/i.test(String(so || '')); fin(); });
 }
 
 let ipCache = { at: 0, data: null };
 function ipInfo(cb) {
   if (ipCache.data && Date.now() - ipCache.at < 60000) return cb(ipCache.data);
-  execFile('curl.exe', ['-s', '--noproxy', '*', '--max-time', '8', '-x', 'http://127.0.0.1:' + MIXED_PORT, 'http://ip-api.com/json/?fields=status,country,regionName,city,query,isp'], { timeout: 12000 }, (e, so) => {
+  execFile(CURL_EXE, ['-s', '--noproxy', '*', '--max-time', '8', '-x', 'http://127.0.0.1:' + MIXED_PORT, 'http://ip-api.com/json/?fields=status,country,regionName,city,query,isp'], { timeout: 12000 }, (e, so) => {
     try { const j = JSON.parse(so || '{}'); if (j && j.query) { ipCache = { at: Date.now(), data: j }; return cb(j); } } catch (x) {}
     cb({ error: 'ip lookup failed' });
   });
@@ -1357,7 +1524,8 @@ setInterval(subsTick, 60000);
 const server = http.createServer((req, res) => {
   try {
     const u = new URL(req.url, 'http://127.0.0.1');
-    const json = (o, code) => { res.writeHead(code || 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
+    let replied = false;
+    const json = (o, code) => { if (replied || res.writableEnded) return; replied = true; res.writeHead(code || 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
     if (!allowedHost(req)) return json({ error: 'bad host' }, 403);
     const origin = String(req.headers.origin || '');
     if (origin && origin !== 'http://127.0.0.1:' + PORT && origin !== 'http://localhost:' + PORT) return json({ error: 'bad origin' }, 403);
@@ -1365,14 +1533,21 @@ const server = http.createServer((req, res) => {
     if (mutating && !hasToken(req)) return json({ error: 'missing token' }, 403);
 
     if (u.pathname === '/') {
-      const html = fs.readFileSync(path.join(PANEL, 'index.html'), 'utf8').replace('__TOKEN__', TOKEN);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
+      // 令牌只通过 HttpOnly Cookie 下发，页面 JS 读不到，也就不会被扩展/脚本窃取
+      const html = fs.readFileSync(path.join(PANEL, 'index.html'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+        'Set-Cookie': 'falcon=' + TOKEN + '; Path=/; HttpOnly; SameSite=Strict',
+        'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
       return res.end(html);
     }
     if (u.pathname === '/api/overview') {
       return gatherStatus(d => {
         const st = readState(); const res = readRes();
+        // 局域网口令只在带令牌时下发：网页面板与桌面客户端都会带令牌
+        const authed = hasToken(req);
         json(Object.assign({}, d, { busy: busy,
+          lanOn: !!st.allowLan, lanUser: st.allowLan ? 'falcon' : '',
+          lanPass: (st.allowLan && authed) ? SECRET : '',
           nodes: NODES.map(n => { const r = res[n.name] || {}; return { name: n.name, label: n.label, entry: n.entry, type: n.type, manual: !!n.manual, hasLink: !!n.link, sel: st.selected.indexOf(n.name) >= 0, delay: (typeof r.delay === 'number' ? r.delay : null), mbps: (typeof r.mbps === 'number' ? r.mbps : null), delayTs: r.delayTs || 0, mbpsTs: r.mbpsTs || 0 }; }) }));
       });
     }
@@ -1399,13 +1574,20 @@ const server = http.createServer((req, res) => {
         const on = !!(b && b.on);
         const st = readState();
         if (!!st.tun === on) return json({ ok: true, tun: on, unchanged: true });
+        // TUN 需要管理员权限创建虚拟网卡；只有开启 TUN 的这一次需要提权（弹 UAC 只提权内核）
+        const needElevate = on && !isAdmin();
         const gen = beginOp();
         if (!gen) return json({ error: 'busy' }, 409);
         saveState(st.selected, null, null, on);
         applyConfig(st.selected, ar => {
           if (!ar.ok) { endOp(gen); saveState(st.selected, null, null, !on); return json(ar, 400); }
-          log('tun -> ' + on);
-          execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, '_restart_core.ps1')], { timeout: 90000 }, () => {
+          log('tun -> ' + on + (needElevate ? ' (elevated)' : ''));
+          const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, '_restart_core.ps1')];
+          if (needElevate) psArgs.push('-Elevated');
+          execFile(PS_EXE, psArgs, { timeout: 120000 }, (e3, so3, se3) => {
+            // 脚本退出码 2 = 提权启动失败（通常是用户取消了 UAC 弹窗）
+            let elevatedFailed = false;
+            try { elevatedFailed = (e3 && Number(e3.code) === 2); } catch (x) { }
             const tryProbe = left => {
               probe(rp => {
                 if (rp) { endOp(gen); return json({ ok: true, tun: on, restarted: true }); }
@@ -1415,7 +1597,7 @@ const server = http.createServer((req, res) => {
                   try { cfgTxt = buildConfig(st.selected); } catch (e) { cfgTxt = ''; }
                   const finishRb = () => {
                     endOp(gen);
-                    json({ error: '已切换，但代理没起来，已把开关复原，点一键修好', tun: !on }, 502);
+                    json({ error: elevatedFailed ? 'TUN 没能启动：你取消了管理员授权弹窗，或当前账户没有提权权限。已把开关复原；也可以先用「系统代理」模式，它不需要管理员权限。' : (needElevate ? 'TUN 没能启动：内核没有权限创建虚拟网卡。已把开关复原；也可以先用「系统代理」模式，它不需要管理员权限。' : '已切换，但代理没起来，已把开关复原，点一键修好'), tun: !on }, 502);
                   };
                   if (!cfgTxt) return finishRb();
                   const tmpCfg = CFG + '.rb.' + process.pid + '.' + Date.now();
@@ -1468,8 +1650,9 @@ const server = http.createServer((req, res) => {
         for (let i = 0; i < list.length; i++) {
           const v = String(list[i] || '').trim();
           if (!v) continue;
-          if (!/^https?:\/\/[^\s"'<>]{6,2000}$/i.test(v)) return json({ error: '第 ' + (i + 1) + ' 行链接不对，要以 http:// 或 https:// 开头' }, 400);
-          if (urls.indexOf(v) < 0) urls.push(v);
+          const chk = safeSubUrl(v);
+          if (chk.bad) return json({ error: chk.reason === 'private' ? ('第 ' + (i + 1) + ' 行地址不能指向本机或内网') : ('第 ' + (i + 1) + ' 行链接不对，要以 http:// 或 https:// 开头') }, 400);
+          if (urls.indexOf(chk.url) < 0) urls.push(chk.url);
         }
         const sub = readSub();
         const old = sub.items;
@@ -1496,11 +1679,12 @@ const server = http.createServer((req, res) => {
       return body(req, (err, b) => {
         if (err) return json({ error: 'bad json' }, 400);
         const url = String((b && b.url) || '').trim();
-        if (!/^https?:\/\/[^\s"'<>]{6,2000}$/i.test(url)) return json({ error: '订阅地址要以 http:// 或 https:// 开头' }, 400);
+        const chk = safeSubUrl(url);
+        if (chk.bad) return json({ error: chk.reason === 'private' ? '订阅地址不能指向本机或内网地址' : '订阅地址要以 http:// 或 https:// 开头' }, 400);
         const gen = beginOp();
         if (!gen) return json({ error: 'busy' }, 409);
         log('sub add ' + maskSub(url));
-        refreshSubs({ url: url, name: b && b.name, intervalH: b && b.intervalH }, r => { endOp(gen); json(r, r.ok ? 200 : 502); });
+        refreshSubs({ url: chk.url, name: b && b.name, intervalH: b && b.intervalH }, r => { endOp(gen); json(r, r.ok ? 200 : 502); });
       });
     }
     if (u.pathname === '/api/subs/del' && req.method === 'POST') {
@@ -1539,11 +1723,12 @@ const server = http.createServer((req, res) => {
       return body(req, (err, b) => {
         if (err) return json({ error: 'bad json' }, 400);
         const url = String((b && b.url) || '').trim() || readSub().url;
-        if (!/^https?:\/\/[^\s"'<>]{6,2000}$/i.test(url)) return json({ error: '订阅地址要以 http:// 或 https:// 开头' }, 400);
+        const chk = safeSubUrl(url);
+        if (chk.bad) return json({ error: chk.reason === 'private' ? '订阅地址不能指向本机或内网地址' : '订阅地址要以 http:// 或 https:// 开头' }, 400);
         const gen = beginOp();
         if (!gen) return json({ error: 'busy' }, 409);
         log('sub import requested ' + maskSub(url));
-        refreshSubs({ url: url }, r => { endOp(gen); json(r, r.ok ? 200 : 502); });
+        refreshSubs({ url: chk.url }, r => { endOp(gen); json(r, r.ok ? 200 : 502); });
       });
     }
     if (u.pathname === '/api/net') {
@@ -1636,11 +1821,19 @@ const server = http.createServer((req, res) => {
       });
     }
     if (u.pathname === '/api/nodes/link') {
+      if (!hasToken(req)) return json({ error: 'missing token' }, 403);
       const nm = String(u.searchParams.get('name') || '');
       const n = NODES.filter(x => x.name === nm)[0];
       if (!n) return json({ error: '没有这个节点' }, 404);
       if (!n.link) return json({ error: '这个节点没有保存原始链接' }, 400);
       return json({ ok: true, link: n.link });
+    }
+    // 局域网凭据单独走带令牌的接口，避免无鉴权接口泄露口令
+    if (u.pathname === '/api/lan/credential') {
+      if (!hasToken(req)) return json({ error: 'missing token' }, 403);
+      const st = readState();
+      if (!st.allowLan) return json({ ok: true, on: false });
+      return json({ ok: true, on: true, user: 'falcon', pass: SECRET, port: MIXED_PORT, ips: lanIPs() });
     }
     if (u.pathname === '/api/subs/interval' && req.method === 'POST') {
       return body(req, (err, b) => {
@@ -1791,7 +1984,7 @@ const server = http.createServer((req, res) => {
         if (err) return json({ error: 'bad json' }, 400);
         const on = !!(b && b.on);
         log('tray proxy ' + (on ? 'on' : 'off'));
-        execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(PANEL, 'set_proxy.ps1'), '-On', on ? '1' : '0'], { timeout: 15000 }, (e2, so, se) => {
+        execFile(PS_EXE, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(PANEL, 'set_proxy.ps1'), '-On', on ? '1' : '0'], { timeout: 15000 }, (e2, so, se) => {
           if (e2) return json({ error: 'proxy toggle failed: ' + String(se || e2.message).slice(0, 150) }, 500);
           json({ ok: true, on: on });
         });
@@ -1805,10 +1998,10 @@ const server = http.createServer((req, res) => {
 });
 
 process.on('uncaughtException', e => {
-  log('uncaught: ' + (e && e.stack || e));
-  // 进程活着但状态卡在半截时所有写接口都会 409，这里主动复位
-  busy = false;
-  try { applying = false; speedBusy = false; speedQ.length = 0; applyQueue.length = 0; fillStop(); } catch (x) { }
+  log('uncaught (will exit for supervisor restart): ' + (e && e.stack || e));
+  // Node 官方建议：uncaughtException 后状态不可信，记录后主动退出，交给 StartPanel.vbs 退避重启
+  try { server.close(); } catch (x) {}
+  setTimeout(() => process.exit(1), 300);
 });
 process.on('unhandledRejection', e => { log('unhandled: ' + (e && e.stack || e)); });
 
@@ -1840,4 +2033,6 @@ function ensureBaseConfig() {
 }
 
 ensureBaseConfig();
+// 其余含凭据的文件也收紧权限（节点链接、订阅地址、内核密钥）
+[CFG, SUBFILE, NODES_FILE, path.join(DIR, 'proxy_orig.json')].forEach(lockFile);
 server.listen(PORT, HOST, () => log('panel v3 listening on ' + HOST + ':' + PORT));

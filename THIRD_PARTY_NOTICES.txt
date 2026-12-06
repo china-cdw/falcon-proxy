@@ -1,0 +1,37 @@
+游隼 Falcon — 第三方组件许可声明
+========================================
+
+本软件包含以下第三方组件，其版权与许可归各自权利人所有。
+
+1) mihomo（代理内核）
+   项目：https://github.com/MetaCubeX/mihomo
+   许可：GPL-3.0（详见 https://www.gnu.org/licenses/gpl-3.0.html）
+   说明：内核由本程序以独立进程方式调用，通过本地 HTTP 接口通信。
+   若发布包内附带内核可执行文件，其源代码获取地址为上述官方仓库，
+   对应版本的源码可通过 git tag 获取。本程序前端代码不受 GPL 传染。
+
+2) Node.js（内置运行时 node.exe，用于运行本地面板）
+   项目：https://nodejs.org/
+   许可：MIT License
+   版权：Node.js contributors
+   全文：
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+3) .NET Framework（编译与运行时依赖，随 Windows 提供）
+   许可：微软 .NET Framework 许可条款
+
+本软件自身许可见 LICENSE 文件（游隼 Falcon 个人使用许可 1.0）。

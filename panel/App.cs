@@ -14,24 +14,34 @@ using System.Windows.Forms;
 static class P
 {
     public static Color Bg = ColorTranslator.FromHtml("#0b0f14");
-    public static Color Card = ColorTranslator.FromHtml("#151c26");
+    public static Color Card = ColorTranslator.FromHtml("#1a2230");
     public static Color Card2 = ColorTranslator.FromHtml("#202a39");
     public static Color Text = ColorTranslator.FromHtml("#e9edf3");
     public static Color Sub = ColorTranslator.FromHtml("#93a0b4");
     public static Color Accent = ColorTranslator.FromHtml("#2f6fe4");
     public static Color Ok = ColorTranslator.FromHtml("#2ecc71");
-    public static Color Warn = ColorTranslator.FromHtml("#f5a623");
+    public static Color Warn = ColorTranslator.FromHtml("#e8a33d");
     public static Color Err = ColorTranslator.FromHtml("#ef5350");
+    // 关闭/未启用态统一用灰色，不再拿绿色表示"尚未生效"
+    public static Color Off = ColorTranslator.FromHtml("#6b7685");
+    // 危险操作按钮底色（白字对比度 6.6:1，优于直接用 Err 的 3.5:1）
+    public static Color Danger = ColorTranslator.FromHtml("#b3261e");
     public static Color Line = ColorTranslator.FromHtml("#333f52");
     public static Color Input = ColorTranslator.FromHtml("#10161f");
-    public static Color RowA = ColorTranslator.FromHtml("#151c26");
-    public static Color RowB = ColorTranslator.FromHtml("#181f2b");
+    public static Color RowA = ColorTranslator.FromHtml("#1a2230");
+    public static Color RowB = ColorTranslator.FromHtml("#1d2634");
     public static Color RowSel = ColorTranslator.FromHtml("#2b4670");
     public static Color Mix(Color a, Color b, double t)
     {
         t = Math.Max(0, Math.Min(1, t));
         return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
     }
+    // 字号收敛为 5 档，层级一眼可辨
+    public const float Tiny = 9f;
+    public const float Body = 10.5f;
+    public const float Section = 12f;
+    public const float Title = 15f;
+    public const float Display = 18f;
     static Dictionary<float, Font> fc = new Dictionary<float, Font>();
     static Dictionary<float, Font> fcb = new Dictionary<float, Font>();
     public static Font F(float sz)
@@ -66,16 +76,21 @@ static class Api
 {
     public const string Base = "http://127.0.0.1:10830";
     static string token = "";
-    public static void Init()
+    static DateTime tokenAt = DateTime.MinValue;
+    public static void Init() { RefreshToken(); }
+    // 首次启动时面板进程才生成 token.txt，故每次发送前按需重读（带 2 秒缓存）
+    static void RefreshToken()
     {
-        try { token = File.ReadAllText(Path.Combine(FDir.Panel, "token.txt")).Trim(); }
-        catch (Exception) { token = ""; }
+        if ((DateTime.Now - tokenAt).TotalSeconds < 2 && token != "") return;
+        try { string t = File.ReadAllText(Path.Combine(FDir.Panel, "token.txt")).Trim(); if (t != "") { token = t; tokenAt = DateTime.Now; } }
+        catch (Exception) { }
     }
-    public static string Get(string path) { return Send("GET", path, null, 30000); }
+    public static string Get(string path) { return Send("GET", path, null, 20000); }
     public static string Post(string path, string body, int ms) { return Send("POST", path, body == null ? "{}" : body, ms); }
 
     static string Send(string method, string path, string body, int timeout)
     {
+        RefreshToken();
         HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Base + path);
         req.Proxy = null;
         req.Method = method;
@@ -100,8 +115,30 @@ static class Api
         {
             if (we.Response != null)
             {
-                using (StreamReader sr = new StreamReader(we.Response.GetResponseStream(), Encoding.UTF8))
-                { return sr.ReadToEnd(); }
+                string errBody = "";
+                try
+                {
+                    using (StreamReader sr = new StreamReader(we.Response.GetResponseStream(), Encoding.UTF8))
+                    { errBody = sr.ReadToEnd(); }
+                }
+                catch (Exception) { }
+                int code = 0;
+                try { code = (int)((HttpWebResponse)we.Response).StatusCode; } catch (Exception) { }
+                // 4xx/5xx 抛异常，避免把错误当成功结果继续解析
+                if (code >= 400)
+                {
+                    string msg = errBody;
+                    try
+                    {
+                        Dictionary<string, object> d = J.Obj(errBody);
+                        string e = J.S(d, "error");
+                        if (e != "") { msg = e; }
+                    }
+                    catch (Exception) { }
+                    if (msg.Length > 160) { msg = msg.Substring(0, 160); }
+                    throw new Exception(msg == "" ? ("请求失败（HTTP " + code + "）") : msg);
+                }
+                return errBody;
             }
             throw new Exception("后台面板没响应。右键托盘图标选「重启后台」；还不行就双击桌面的「修复代理」");
         }
@@ -231,6 +268,8 @@ class Ov
     public bool AllowLan;
     public int Port = 10820;
     public List<string> LanIPs = new List<string>();
+    public string LanUser = "";
+    public string LanPass = "";
     public long SubUsed, SubTotal, SubExpire;
     public long SubLast, SubNext;
     public int SubIntervalH = 24;
@@ -260,6 +299,8 @@ class Ov
         o.SubIntervalH = J.I(d, "subIntervalH", 24);
         o.Port = J.I(d, "port", 10820);
         foreach (object x in J.L(d, "lanIPs")) { o.LanIPs.Add(Convert.ToString(x)); }
+        o.LanUser = J.S(d, "lanUser");
+        o.LanPass = J.S(d, "lanPass");
         Dictionary<string, object> si = J.O(d, "subInfo");
         if (si != null)
         {
@@ -304,10 +345,12 @@ static class Ico
         Good = Make(ColorTranslator.FromHtml("#2ecc71"));
         Bad = Make(ColorTranslator.FromHtml("#ef5350"));
         Off = Make(ColorTranslator.FromHtml("#6b7685"));
-        Warn = Make(ColorTranslator.FromHtml("#f5a623"));
+        Warn = Make(ColorTranslator.FromHtml("#e8a33d"));
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
+    // 画一枚"隼"形剪影：上掠的双翼 + 收拢的尾。原来画的是圆+白块，
+    // 16×16 缩到托盘后糊成一团白，认不出是什么图标。
     static Icon Make(Color c)
     {
         Bitmap bmp = new Bitmap(32, 32);
@@ -315,9 +358,20 @@ static class Ico
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-            using (SolidBrush b = new SolidBrush(c)) { g.FillEllipse(b, 3, 3, 26, 26); }
-            using (SolidBrush w = new SolidBrush(Color.White)) { g.FillEllipse(w, 12, 9, 8, 8); }
-            using (SolidBrush w2 = new SolidBrush(Color.White)) { g.FillRectangle(w2, 13, 17, 6, 8); }
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                // 左翼
+                g.FillPolygon(b, new Point[] { new Point(15, 14), new Point(2, 6), new Point(4, 13), new Point(14, 17) });
+                // 右翼
+                g.FillPolygon(b, new Point[] { new Point(17, 14), new Point(30, 6), new Point(28, 13), new Point(18, 17) });
+                // 身体 + 尾
+                g.FillPolygon(b, new Point[] { new Point(14, 13), new Point(18, 13), new Point(17, 27), new Point(15, 27) });
+            }
+            using (SolidBrush w = new SolidBrush(Color.White))
+            {
+                // 头部一点白，眼睛位置留白让形状更有辨识度
+                g.FillEllipse(w, 13, 8, 6, 5);
+            }
         }
         IntPtr h = bmp.GetHicon();
         try { using (Icon tmp = Icon.FromHandle(h)) { return (Icon)tmp.Clone(); } }
@@ -340,7 +394,7 @@ static class U
         Button b = new Button();
         b.Text = text; b.Width = w; b.Height = h;
         b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0;
-        b.BackColor = bg; b.ForeColor = fg; b.Font = P.F(9.5f);
+        b.BackColor = bg; b.ForeColor = fg; b.Font = P.F(P.Body);
         b.Cursor = Cursors.Hand; b.TabStop = false;
         // 深色主题下系统默认的悬停/按下是浅灰，会突然闪一块白；显式给同色系的两种状态
         b.FlatAppearance.MouseOverBackColor = P.Mix(bg, Color.White, 0.10);
@@ -350,10 +404,64 @@ static class U
     public static Label Lbl(string text, float sz, Color c, int x, int y, int w, bool bold)
     {
         Label l = new Label();
-        l.Text = text; l.AutoSize = false; l.Left = x; l.Top = y; l.Width = w; l.Height = 24;
+        l.Text = text; l.AutoSize = false; l.Left = x; l.Top = y; l.Width = w;
+        // 高度按字号算，否则 13f/14f/16f 的文字在 24px 固定高度里会被裁
+        l.Height = Math.Max(24, (int)(sz * 1.34f) + 2);
         l.ForeColor = c; l.Font = bold ? P.FB(sz) : P.F(sz);
         l.BackColor = Color.Transparent; l.TextAlign = ContentAlignment.MiddleLeft;
+        // WinForms 的 Label 没有 WordWrap（那是 ASP.NET 的），长文案要自己折行，
+        // 否则单行渲染、超宽直接被裁掉
+        if (text != null && text.IndexOf('\n') < 0 && text.Length > 0)
+        {
+            int per = Math.Max(6, (int)(w / Math.Max(6f, sz * 0.95f)));   // 估算每行可放的中文字符数
+            if (text.Length > per)
+            {
+                string wrapped = "";
+                for (int i = 0; i < text.Length; i += per)
+                {
+                    if (i > 0) wrapped += "\r\n";
+                    wrapped += text.Substring(i, Math.Min(per, text.Length - i));
+                }
+                l.Text = wrapped;
+                l.TextAlign = ContentAlignment.TopLeft;
+                int lines = 1 + (wrapped.Length - 1) / per;
+                l.Height = Math.Max(l.Height, (int)(sz * 1.42f) * lines + 4);
+            }
+        }
+        else if (text != null && text.IndexOf('\n') >= 0)
+        {
+            l.TextAlign = ContentAlignment.TopLeft;
+            int lines = 1 + text.Split(new char[] { '\n' }, StringSplitOptions.None).Length - 1;
+            l.Height = Math.Max(l.Height, (int)(sz * 1.42f) * lines + 4);
+        }
         return l;
+    }
+    // 卡片式边框（次要按钮加 1px 描边，悬停时能看出可点）
+    public static void Outline(Button b)
+    {
+        b.FlatAppearance.BorderSize = 1;
+        b.FlatAppearance.BorderColor = P.Line;
+        b.FlatAppearance.MouseOverBackColor = P.Mix(b.BackColor, Color.White, 0.14);
+    }
+    // 深色底下的勾选框/单选框：系统默认是浅灰框，会在深色卡片上非常突兀。
+    // 这里显式套 DarkMode_Explorer 主题，让开关控件与整体深色风格一致。
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr hWnd, string subApp, string subId);
+    public static void DarkToggle(CheckBox cb)
+    {
+        cb.FlatStyle = FlatStyle.Flat;
+        cb.FlatAppearance.BorderSize = 0;
+        cb.BackColor = Color.Transparent;
+        cb.ForeColor = P.Text;
+        cb.HandleCreated += delegate { try { SetWindowTheme(cb.Handle, "DarkMode_Explorer", null); } catch (Exception) { } };
+    }
+    public static void DarkToggle(RadioButton rb)
+    {
+        rb.FlatStyle = FlatStyle.Flat;
+        rb.FlatAppearance.BorderSize = 0;
+        rb.BackColor = Color.Transparent;
+        rb.ForeColor = P.Text;
+        rb.HandleCreated += delegate { try { SetWindowTheme(rb.Handle, "DarkMode_Explorer", null); } catch (Exception) { } };
     }
     // 输入框外框：系统 FixedSingle 在深色底上是一条浅灰线，突兀；这里用 1px 面板描边
     public static Panel Box(Control inner, Color line, Color bg, int left, int top, int w, int h)
@@ -392,7 +500,7 @@ static class U
         f.ShowInTaskbar = false;
         f.BackColor = P.Line;
         f.ForeColor = P.Text;
-        f.Font = P.F(9.5f);
+        f.Font = P.F(P.Body);
         f.KeyPreview = true;
         Panel inner = new Panel();
         inner.BackColor = P.Card;
@@ -402,7 +510,7 @@ static class U
         bar.BackColor = P.Card2; bar.Left = 0; bar.Top = 0; bar.Height = 34;
         bar.Cursor = Cursors.SizeAll;
         inner.Controls.Add(bar);
-        Label cap = Lbl("游隼 Falcon", 9.5f, P.Sub, 14, 0, 200, true);
+        Label cap = Lbl("游隼 Falcon", P.Body, P.Sub, 14, 0, 200, true);
         cap.Height = 34; cap.TextAlign = ContentAlignment.MiddleLeft; cap.BackColor = Color.Transparent;
         cap.Cursor = Cursors.SizeAll;
         bar.Controls.Add(cap);
@@ -542,6 +650,7 @@ class MainForm : Form
     DateTime busyStart = DateTime.MinValue;
     bool staleShown;
     Panel[] row1 = new Panel[4];
+    Label[] chipCapsArr = new Label[4];
     Panel[] row2 = new Panel[3];
     Panel cSubCard, cConnCard;
     Label lMode;
@@ -551,6 +660,10 @@ class MainForm : Form
     public MainForm()
     {
         Text = "游隼 Falcon";
+        // 高 DPI 适配：manifest 声明了 dpiAware，必须让 WinForms 按 DPI 缩放控件，
+        // 否则 125%/150% 缩放下固定像素布局会整体错位
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(1040, 700);
         MinimumSize = new Size(940, 640);
         StartPosition = FormStartPosition.CenterScreen;
@@ -559,7 +672,9 @@ class MainForm : Form
         Font = P.F(9f);
         Icon = Ico.Good;
         DoubleBuffered = true;
-        U.DarkTitle(Handle);
+        // 深色标题栏要在句柄创建后才设；提前访问 Handle 会触发一次空表单的 AutoScale，
+        // 导致后续创建的控件全部按 96DPI 落地、不参与缩放（125%/150% 下整窗错位）
+        Shown += delegate { try { U.DarkTitle(Handle); } catch (Exception) { } };
 
         host = new Panel();
         host.Dock = DockStyle.Fill;
@@ -676,8 +791,38 @@ class MainForm : Form
         pageOv = new Panel(); pageOv.Dock = DockStyle.Fill; pageOv.BackColor = P.Bg;
         host.Controls.Add(pageOv);
 
-        Label t = U.Lbl("概览", 13f, P.Text, 20, 12, 200, true); t.Height = 30;
+        Label t = U.Lbl("概览", P.Title, P.Text, 24, 12, 200, true); t.Height = 30;
         pageOv.Controls.Add(t);
+
+        // 状态芯片行：代理 / TUN / 局域网 / 模式 一眼可见，不必进设置页
+        string[] chipTitles = new string[] { "系统代理", "TUN 模式", "局域网共享", "运行模式" };
+        for (int i = 0; i < 4; i++)
+        {
+            Panel chip = new Panel();
+            chip.BackColor = P.Card; chip.Left = 24 + i * 168; chip.Top = 48; chip.Width = 156; chip.Height = 30;
+            chip.Paint += delegate (object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Panel owner = (Panel)s;
+                Label capLbl = owner.Controls.Count > 0 ? owner.Controls[0] as Label : null;
+                Label valLbl = owner.Controls.Count > 1 ? owner.Controls[1] as Label : null;
+                if (capLbl == null || valLbl == null) return;
+                // 状态点：开=实心绿，关=空心灰
+                bool on = valLbl.Tag != null && valLbl.Tag.ToString() == "1";
+                using (SolidBrush b = new SolidBrush(on ? P.Ok : P.Off))
+                    g.FillEllipse(b, 12, 12, 8, 8);
+                using (Pen pn = new Pen(on ? P.Ok : P.Off, 1.5f))
+                    g.DrawEllipse(pn, 12, 12, 8, 8);
+            };
+            Label cap = U.Lbl(chipTitles[i], P.Tiny, P.Sub, 26, 4, 130, false);
+            cap.Height = 22; chip.Controls.Add(cap);
+            Label val = U.Lbl("-", P.Body, P.Text, 26, 4, 130, true);
+            val.Height = 22; val.TextAlign = ContentAlignment.MiddleRight; val.Width = 126; val.Left = 26;
+            chip.Controls.Add(val);
+            chipCapsArr[i] = val;
+            pageOv.Controls.Add(chip);
+        }
 
         string[] caps = new string[] { "系统代理", "主出口", "直播 / 视频出口", "运行模式" };
         for (int i = 0; i < 4; i++)
@@ -722,7 +867,9 @@ class MainForm : Form
         cConnCard = U.Card(0, 0, 200, 92); pageOv.Controls.Add(cConnCard);
         cConnCard.Controls.Add(U.Lbl("当前连接", 8.5f, P.Sub, 16, 12, 300, false));
         cvConn = U.Lbl("-", 13f, P.Text, 16, 36, 200, true); cvConn.Height = 34; cConnCard.Controls.Add(cvConn);
-        Button bKill = U.Btn("全部断开", 88, 28, P.Card2, P.Text);
+        // 危险操作要和其它按钮长得不一样，否则用户容易误点
+        Button bKill = U.Btn("全部断开", 88, 28, P.Card2, P.Err);
+        U.Outline(bKill);
         bKill.Left = 200; bKill.Top = 38;
         bKill.Click += (s, e) => KillConns();
         cConnCard.Controls.Add(bKill);
@@ -744,12 +891,12 @@ class MainForm : Form
         btnNodes.Click += delegate { ShowPage("nd"); };
         pageOv.Controls.Add(btnNodes);
 
-        note1 = U.Lbl("", 8.8f, P.Sub, 20, 0, 500, false);
-        note1.Text = "说明：自动择优先测所有节点的延迟（同一入口限并发，失败会补测一次），再给最快的十几个测下载速度，按「速度 45% + 延迟 35% + 地区 20%」挑 6 个组池并生效；其余节点会自动排队补测速度，节点表里的「速度」会陆续填满。测速走独立入口，不影响正在看的视频。";
+        note1 = U.Lbl("", P.Tiny, P.Sub, 24, 0, 500, false);
+        note1.Text = "说明：自动择优先测所有节点的延迟（同一入口限并发，失败会补测一次），再给最快的十几个测下载速度，按「速度 45% + 延迟 35% + 地区 20%」挑 6 个组池并生效；其余节点会自动排队补测速度，节点表里的「速度」会陆续填满。测速走独立入口，不影响正在看的视频。\r\n国内网站默认直连（.cn 与国内 IP 都走直连规则）。想全部不走代理：模式切到「直连不代理」；想彻底不用代理：点右上角「关闭代理」。";
         pageOv.Controls.Add(note1);
 
-        note2 = U.Lbl("", 8.8f, P.Sub, 20, 0, 500, false);
-        note2.Text = "国内网站默认直连（.cn 与国内 IP 都走直连规则）。想全部不走代理：模式切到「全部直连」；想彻底不用代理：点右上角「关闭代理」。";
+        note2 = U.Lbl("", P.Tiny, P.Sub, 24, 0, 500, false);
+        note2.Text = "";
         pageOv.Controls.Add(note2);
 
         pageOv.Resize += delegate { LayoutOverview(); };
@@ -779,16 +926,19 @@ class MainForm : Form
         }
         int w3 = (W - gap) / 2;
         if (w3 < 260) { w3 = 260; }
-        cSubCard.Bounds = new Rectangle(20, 328, w3, 92);
+        cSubCard.Bounds = new Rectangle(24, 328, w3, 92);
+        cSubCard.Controls[0].Width = w3 - 32;   // 卡片标题也要跟着缩放，否则窗口收窄时文字溢出卡片
         cSubCard.Controls[1].Width = w3 - 32;
-        cConnCard.Bounds = new Rectangle(20 + w3 + gap, 328, w3, 92);
+        cConnCard.Bounds = new Rectangle(24 + w3 + gap, 328, w3, 92);
+        cConnCard.Controls[0].Width = w3 - 32;
         cConnCard.Controls[1].Width = Math.Max(80, w3 - 140);
         cConnCard.Controls[2].Left = w3 - 108;
-        btnAuto.Bounds = new Rectangle(20, 446, 340, 42);
-        btnTest.Bounds = new Rectangle(372, 446, 160, 42);
-        btnNodes.Bounds = new Rectangle(544, 446, 120, 42);
-        note1.Bounds = new Rectangle(20, 508, W, 46);
-        note2.Bounds = new Rectangle(20, 560, W, 46);
+        btnAuto.Bounds = new Rectangle(24, 446, 340, 42);
+        btnTest.Bounds = new Rectangle(376, 446, 160, 42);
+        btnNodes.Bounds = new Rectangle(548, 446, 120, 42);
+        // 两段说明合并到 note1（原来 note2 在 y=560，超出可视高度整段看不到）
+        note1.Bounds = new Rectangle(24, 504, W, 76);
+        note2.Bounds = new Rectangle(24, 582, W, 20);
     }
 
     void BuildNodes()
@@ -891,7 +1041,7 @@ class MainForm : Form
         lv.BackColor = P.Card;
         lv.ForeColor = P.Text;
         lv.BorderStyle = BorderStyle.None;
-        lv.Font = P.F(9.5f);
+        lv.Font = P.F(P.Body);
         lv.Columns.Add("节点", 330);
         lv.Columns.Add("延迟", 90);
         lv.Columns.Add("速度", 110);
@@ -928,7 +1078,7 @@ class MainForm : Form
             if (hit == null) { return; }
             hit.Selected = true;
             ContextMenuStrip cm = new ContextMenuStrip();
-            cm.BackColor = P.Card; cm.ForeColor = P.Text; cm.Font = P.F(9.5f);
+            cm.BackColor = P.Card; cm.ForeColor = P.Text; cm.Font = P.F(P.Body);
             cm.Renderer = new ToolStripProfessionalRenderer(new DarkTable());
             cm.RenderMode = ToolStripRenderMode.Professional;
             cm.Closed += delegate { try { cm.Dispose(); } catch (Exception) { } };
@@ -992,31 +1142,34 @@ class MainForm : Form
         ckProxy = new CheckBox();
         ckProxy.Text = "让 Windows 的浏览器 / 软件走这个代理";
         ckProxy.Left = 18; ckProxy.Top = 44; ckProxy.Width = 470; ckProxy.Height = 26;
-        ckProxy.ForeColor = P.Text; ckProxy.BackColor = P.Card; ckProxy.Font = P.F(9.5f);
-        ckProxy.FlatStyle = FlatStyle.Flat;
+        ckProxy.ForeColor = P.Text; ckProxy.BackColor = P.Card; ckProxy.Font = P.F(P.Body);
+        U.DarkToggle(ckProxy);
         ckProxy.CheckedChanged += (s, e) => { if (!suppress) { ToggleProxyTo(ckProxy.Checked); } };
         c1.Controls.Add(ckProxy);
         ckTun = new CheckBox();
         ckTun.Text = "TUN 模式（游戏、不认代理的软件也能走）";
         ckTun.Left = 18; ckTun.Top = 74; ckTun.Width = 470; ckTun.Height = 26;
-        ckTun.ForeColor = P.Text; ckTun.BackColor = P.Card; ckTun.Font = P.F(9.5f);
-        ckTun.FlatStyle = FlatStyle.Flat;
+        ckTun.ForeColor = P.Text; ckTun.BackColor = P.Card; ckTun.Font = P.F(P.Body);
+        U.DarkToggle(ckTun);
         ckTun.CheckedChanged += (s, e) => { if (!suppress) { ToggleTun(ckTun.Checked); } };
         c1.Controls.Add(ckTun);
-        Label h1b = U.Lbl("上面是给浏览器用的系统代理；TUN 是更彻底的一层，连游戏和不认代理的软件也能走。切换会重启内核约 5 秒。", 8.5f, P.Sub, 18, 106, 480, false);
+        Label h1b = U.Lbl("上面是给浏览器用的系统代理；TUN 是更彻底的一层，连游戏和不认代理的软件也能走。切换会重启内核约 5 秒。", P.Tiny, P.Sub, 18, 106, 480, false);
         h1b.Height = 36; h1b.Tag = "wrap";
         c1.Controls.Add(h1b);
         ckLan = new CheckBox();
         ckLan.Text = "允许手机 / 平板连电脑的代理（同一个 Wi-Fi）";
         ckLan.Left = 18; ckLan.Top = 146; ckLan.Width = 470; ckLan.Height = 26;
-        ckLan.ForeColor = P.Text; ckLan.BackColor = P.Card; ckLan.Font = P.F(9.5f);
-        ckLan.FlatStyle = FlatStyle.Flat;
+        ckLan.ForeColor = P.Text; ckLan.BackColor = P.Card; ckLan.Font = P.F(P.Body);
+        U.DarkToggle(ckLan);
         ckLan.CheckedChanged += (s, e) => { if (!suppress && !lanEditing) { ToggleLan(ckLan.Checked); } };
         c1.Controls.Add(ckLan);
-        lLanAddr = U.Lbl("", 8.6f, P.Sub, 18, 176, 330, false);
+        // 局域网信息较长（含用户名密码），拆两行显示且开自动省略，避免被裁掉
+        lLanAddr = U.Lbl("", P.Tiny, P.Sub, 18, 176, 430, false);
+        lLanAddr.Height = 20; lLanAddr.AutoEllipsis = true;
         c1.Controls.Add(lLanAddr);
         Button bCopyLan = U.Btn("复制地址", 88, 28, P.Card2, P.Text);
         bCopyLan.Left = 360; bCopyLan.Top = 172;
+        U.Outline(bCopyLan);
         bCopyLan.Click += (s, e) => CopyLanAddr();
         c1.Controls.Add(bCopyLan);
 
@@ -1034,9 +1187,9 @@ class MainForm : Form
         bSubUpd.Click += (s, e) => SaveSub();
         c4.Controls.Add(bSubUpd);
         opBtns.Add(bSubUpd);
-        lSubInfo = U.Lbl("正在读取订阅状态…", 8.6f, P.Sub, 18, 82, 480, false);
+        lSubInfo = U.Lbl("正在读取订阅状态…", P.Tiny, P.Sub, 18, 82, 480, false);
         c4.Controls.Add(lSubInfo);
-        lSubAuto = U.Lbl("", 8.6f, P.Sub, 18, 104, 480, false);
+        lSubAuto = U.Lbl("", P.Tiny, P.Sub, 18, 104, 480, false);
         c4.Controls.Add(lSubAuto);
         bSubNow = U.Btn("立即更新", 96, 30, P.Card2, P.Text);
         bSubNow.Left = 294; bSubNow.Top = 45;
@@ -1074,7 +1227,7 @@ class MainForm : Form
         h3b.Height = 58; h3b.Tag = "wrap";
         c3.Controls.Add(h3b);
 
-        Label foot = U.Lbl("这个窗口只负责控制，关掉它代理照常运行；要彻底退出，右键托盘图标选「退出界面」。", 8.8f, P.Sub, 0, 796, 620, false);
+        Label foot = U.Lbl("这个窗口只负责控制，关掉它代理照常运行；要彻底退出，右键托盘图标选「退出界面」。", P.Tiny, P.Sub, 0, 796, 620, false);
         pageSt.Controls.Add(foot);
         pageSt.Resize += delegate
         {
@@ -1125,7 +1278,7 @@ class MainForm : Form
         bSubsNow.Click += (s, e) => UpdateSubsNow();
         s1.Controls.Add(bSubsNow);
         opBtns.Add(bSubsNow);
-        lSubsSt = U.Lbl("正在读取订阅…", 8.6f, P.Sub, 18, 180, 480, false);
+        lSubsSt = U.Lbl("正在读取订阅…", P.Tiny, P.Sub, 18, 180, 480, false);
         lSubsSt.Height = 34; lSubsSt.Tag = "wrap";
         s1.Controls.Add(lSubsSt);
 
@@ -1147,10 +1300,10 @@ class MainForm : Form
         bRulesSave.Click += (s, e) => SaveRules();
         s2.Controls.Add(bRulesSave);
         opBtns.Add(bRulesSave);
-        lRulesSt = U.Lbl("", 8.6f, P.Sub, 160, 197, 340, false);
+        lRulesSt = U.Lbl("", P.Tiny, P.Sub, 160, 197, 340, false);
         s2.Controls.Add(lRulesSt);
 
-        Label foot = U.Lbl("订阅会自动更新；规则改完立即生效，不用重启。", 8.8f, P.Sub, 0, 548, 620, false);
+        Label foot = U.Lbl("订阅会自动更新；规则改完立即生效，不用重启。", P.Tiny, P.Sub, 0, 548, 620, false);
         pageSr.Controls.Add(foot);
         pageSr.Resize += delegate
         {
@@ -1330,7 +1483,7 @@ class MainForm : Form
     {
         RadioButton r = new RadioButton();
         r.Text = text; r.Left = x; r.Top = y; r.Width = 470; r.Height = 26;
-        r.ForeColor = P.Text; r.BackColor = P.Card; r.Font = P.F(9.5f);
+        r.ForeColor = P.Text; r.BackColor = P.Card; r.Font = P.F(P.Body);
         r.FlatStyle = FlatStyle.Flat;
         parent.Controls.Add(r);
         return r;
@@ -1342,7 +1495,7 @@ class MainForm : Form
         f.Dock = DockStyle.Bottom; f.Height = 30; f.BackColor = P.Card;
         f.Paint += (s, e) => { using (Pen pen = new Pen(P.Line)) { e.Graphics.DrawLine(pen, 0, 0, f.Width, 0); } };
         Controls.Add(f);
-        lFoot = U.Lbl("就绪", 8.8f, P.Sub, 176, 5, 500, false);
+        lFoot = U.Lbl("就绪", P.Tiny, P.Sub, 176, 5, 500, false);
         f.Controls.Add(lFoot);
         f.Resize += (s, e) => { lFoot.Width = f.Width - 200; };
     }
@@ -1396,6 +1549,11 @@ class MainForm : Form
         cvMain.Text = o.MainNow == "" ? "-" : o.MainNow;
         cvLive.Text = o.LiveNow == "" ? "-" : o.LiveNow;
         cvMode.Text = ModeText(o.Mode);
+        // 同步概览页顶部的状态芯片（代理 / TUN / 局域网 / 模式）
+        SetChip(0, o.ProxyOn, o.ProxyOn ? "已开启" : "已关闭");
+        SetChip(1, o.Tun, o.Tun ? "已开启" : "已关闭");
+        SetChip(2, o.AllowLan, o.AllowLan ? "已开启" : "已关闭");
+        SetChip(3, true, ModeText(o.Mode));
         cvPool.Text = o.Pool.Count + " 个";
         string best = "-"; int bd = 99999;
         int measured = 0;
@@ -1420,9 +1578,22 @@ class MainForm : Form
         UpdateSelCount();
     }
 
+    void SetChip(int i, bool on, string text)
+    {
+        if (i < 0 || i >= chipCapsArr.Length) return;
+        Label v = chipCapsArr[i];
+        if (v == null) return;
+        v.Text = text;
+        v.Tag = on ? "1" : "0";
+        v.ForeColor = on ? P.Text : P.Sub;
+        Panel p = v.Parent as Panel;
+        if (p != null) p.Invalidate();
+    }
+
     static string ModeText(string m)
     {
-        return m == "global" ? "全部加速" : (m == "direct" ? "全部直连" : "智能加速");
+        // 与设置页、托盘菜单统一为同一套叫法，避免用户对不上
+        return m == "global" ? "全局代理" : (m == "direct" ? "直连不代理" : "规则分流");
     }
 
     static bool IsJunk(string s)
@@ -1519,7 +1690,11 @@ class MainForm : Form
         if (o.LanIPs == null || o.LanIPs.Count == 0) { return o.AllowLan ? "没读到本机局域网 IP，先连上 Wi-Fi 或网线" : "手机 / 平板连同一个 Wi-Fi 就能用"; }
         string s = "";
         for (int i = 0; i < o.LanIPs.Count && i < 2; i++) { if (s != "") { s += "  /  "; } s += o.LanIPs[i] + ":" + o.Port; }
-        return o.AllowLan ? ("填这个地址：" + s) : ("开启后填：" + s);
+        if (!o.AllowLan) { return "开启后填：" + s; }
+        // 局域网共享带认证，必须把用户名密码一起告诉用户，否则手机填不出来
+        string cred = "";
+        if (o.LanUser != "") { cred = "，用户名 " + o.LanUser + "，密码 " + o.LanPass; }
+        return "填这个地址：" + s + cred;
     }
 
     void ToggleLan(bool on)
@@ -1648,7 +1823,7 @@ class MainForm : Form
             Rectangle tr = new Rectangle(left, c.Top, c.Right - left - 10, c.Height);
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             if (col == 1 || col == 2 || col == 4) { flags |= TextFormatFlags.Right; }
-            if (tr.Width > 0) { TextRenderer.DrawText(g1, txt, P.F(9.5f), tr, fg, flags); }
+            if (tr.Width > 0) { TextRenderer.DrawText(g1, txt, P.F(P.Body), tr, fg, flags); }
             if (col == 0 && it.Focused && sel)
             {
                 using (Pen pen = new Pen(P.Mix(P.Accent, P.RowSel, 0.4))) { g1.DrawRectangle(pen, new Rectangle(c.Left, c.Top, c.Width - 1, c.Height - 1)); }
@@ -1724,7 +1899,7 @@ class MainForm : Form
         f.ShowInTaskbar = false;
         f.BackColor = P.Line;
         f.ForeColor = P.Text;
-        f.Font = P.F(9.5f);
+        f.Font = P.F(P.Body);
         f.KeyPreview = true;
 
         Panel inner = new Panel();
@@ -1736,7 +1911,7 @@ class MainForm : Form
         bar.BackColor = P.Card2;
         bar.SetBounds(0, 0, 418, 34);
         inner.Controls.Add(bar);
-        Label cap = U.Lbl(title, 9.5f, P.Text, 14, 0, 260, true);
+        Label cap = U.Lbl(title, P.Body, P.Text, 14, 0, 260, true);
         cap.Height = 34; cap.TextAlign = ContentAlignment.MiddleLeft;
         bar.Controls.Add(cap);
         Button x = U.Btn("✕", 34, 34, P.Card2, P.Sub);
@@ -1745,13 +1920,13 @@ class MainForm : Form
         x.Click += delegate { f.Close(); };
         bar.Controls.Add(x);
 
-        inner.Controls.Add(U.Lbl(tip, 8.6f, P.Sub, 20, 46, 378, false));
+        inner.Controls.Add(U.Lbl(tip, P.Tiny, P.Sub, 20, 46, 378, false));
 
         TextBox tb = new TextBox();
         tb.BorderStyle = BorderStyle.None;
         tb.ForeColor = P.Text;
         tb.BackColor = P.Input;
-        tb.Font = P.F(9.5f);
+        tb.Font = P.F(P.Body);
         tb.Text = initial == null ? "" : initial;
         TextBox tb2 = tb;
         Panel box = U.Box(tb, P.Line, P.Input, 20, 76, 378, 32);
@@ -1798,7 +1973,7 @@ class MainForm : Form
         f.ShowInTaskbar = false;
         f.BackColor = P.Line;
         f.ForeColor = P.Text;
-        f.Font = P.F(9.5f);
+        f.Font = P.F(P.Body);
         f.KeyPreview = true;
 
         Panel inner = new Panel();
@@ -1810,7 +1985,7 @@ class MainForm : Form
         bar.BackColor = P.Card2;
         bar.SetBounds(0, 0, 540, 34);
         inner.Controls.Add(bar);
-        Label cap = U.Lbl("添加节点", 9.5f, P.Text, 14, 0, 200, true);
+        Label cap = U.Lbl("添加节点", P.Body, P.Text, 14, 0, 200, true);
         cap.Height = 34; cap.TextAlign = ContentAlignment.MiddleLeft;
         bar.Controls.Add(cap);
         Button x = U.Btn("✕", 34, 34, P.Card2, P.Sub);
@@ -1921,7 +2096,8 @@ class MainForm : Form
             if (n.Name == Data.MainNow) { use = "上网"; }
             if (n.Name == Data.LiveNow) { use += (use == "" ? "" : " · ") + "直播"; }
             it.SubItems.Add(use == "" ? "—" : use);
-            it.SubItems.Add(n.HasMbps ? n.Score().ToString("0.00") : "—");
+            // 综合分改成 0~100 整数，0~1 的裸小数用户看不懂
+            it.SubItems.Add(n.HasMbps ? ((int)Math.Round(n.Score() * 100)).ToString() : "—");
             if (use != "") { it.ForeColor = P.Text; }
             else if (!n.HasDelay && !n.HasMbps) { it.ForeColor = P.Sub; }
             bool actRow = n.Name == Data.MainNow || n.Name == Data.LiveNow;
@@ -2074,9 +2250,15 @@ class MainForm : Form
             }
             catch (Exception) { }
             bool netOk = true;
+            bool authFail = false;
             try { netOk = J.B(J.Obj(Api.Get("/api/net")), "ok"); }
-            catch (Exception) { netOk = false; }
-            if (netOk) { netFail = 0; } else if (!busyUi && !healing) { netFail++; }
+            catch (Exception ex)
+            {
+                netOk = false;
+                // 鉴权失败不是网络故障，别累积成"一键修好"
+                authFail = ex != null && ex.Message != null && ex.Message.IndexOf("missing token") >= 0;
+            }
+            if (netOk) { netFail = 0; } else if (!authFail && !busyUi && !healing) { netFail++; }
             try
             {
                 Dictionary<string, object> d = J.Obj(Api.Get("/api/ipinfo"));
@@ -2167,16 +2349,20 @@ class MainForm : Form
         if (netBad)
         {
             bProxy.Text = "一键修好";
-            bProxy.BackColor = P.Err;
+            // 危险操作用深红底 + 白字（对比度 6.6:1），不用浅红底（仅 3.5:1）
+            bProxy.BackColor = P.Danger;
             bProxy.ForeColor = Color.White;
+            bProxy.FlatAppearance.BorderSize = 0;
             return;
         }
         bool on = Data.ProxyOn;
         bProxy.Text = on ? "关闭代理" : "开启代理";
-        bProxy.BackColor = on ? P.Mix(P.Card, P.Ok, 0.16) : P.Ok;
-        bProxy.ForeColor = on ? P.Ok : ColorTranslator.FromHtml("#08130c");
-        bProxy.FlatAppearance.BorderSize = on ? 1 : 0;
-        bProxy.FlatAppearance.BorderColor = P.Ok;
+        // 语义：绿色实底 = 已生效；灰色描边 = 尚未生效。
+        // 之前是反的（关闭时亮绿、开启时暗绿），用户会误以为已经在走代理。
+        bProxy.BackColor = on ? P.Ok : P.Card2;
+        bProxy.ForeColor = on ? ColorTranslator.FromHtml("#08130c") : P.Text;
+        bProxy.FlatAppearance.BorderSize = on ? 0 : 1;
+        bProxy.FlatAppearance.BorderColor = P.Line;
     }
 
     void Heal()

@@ -1,7 +1,13 @@
 # 运行时数据与产物，绝不入库
 *.exe
 *.log
+*.log.*
 logs/
+*.pid
+proxy_orig.json
+guard.json
+dist/
+.buildtmp/
 config.yaml
 config.yaml.*
 proxy_orig.json
@@ -20,3 +26,6 @@ wintun.zip
 panel/token.txt
 panel/secret.txt
 .commitmsg.txt
+
+# 内部交接文档
+交接报告*.md
