@@ -1818,4 +1818,26 @@ server.on('error', e => {
   process.exit(1);
 });
 try { fs.mkdirSync(path.join(DIR, 'logs'), { recursive: true }); } catch (e) {}
+// 第一次运行没有配置时，先写一份最小配置，内核才能起来（之后点「应用」会被真正配置覆盖）
+function ensureBaseConfig() {
+  try {
+    if (fs.existsSync(CFG)) return;
+    const txt = [
+      'mixed-port: ' + MIXED_PORT,
+      'external-controller: 127.0.0.1:' + CTL_PORT,
+      'secret: "' + SECRET + '"',
+      'mode: rule',
+      'log-level: warning',
+      'proxies: []',
+      'proxy-groups: []',
+      'rules:',
+      '  - MATCH,DIRECT',
+      ''
+    ].join('\n');
+    fs.writeFileSync(CFG, txt, 'utf8');
+    log('first run: base config created');
+  } catch (e) { log('ensureBaseConfig failed: ' + (e && e.message || e)); }
+}
+
+ensureBaseConfig();
 server.listen(PORT, HOST, () => log('panel v3 listening on ' + HOST + ':' + PORT));

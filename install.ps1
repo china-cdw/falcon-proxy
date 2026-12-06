@@ -74,12 +74,15 @@ if (-not (Test-Path $core)) {
 # 开机自启：后台面板 + 托盘
 $trg = New-ScheduledTaskTrigger -AtLogOn
 $panelAct = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Join-Path $panelDst 'StartPanel.vbs') + '"') -WorkingDirectory $panelDst
+$coreAct = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Join-Path $dst 'StartMihomo.vbs') + '"') -WorkingDirectory $dst
 $trayAct = New-ScheduledTaskAction -Execute (Join-Path $dst 'Falcon.exe') -WorkingDirectory $dst
 try {
   Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $panelAct -Trigger $trg -RunLevel Highest -Force | Out-Null
+  Register-ScheduledTask -TaskName 'DSH-MihomoCore' -Action $coreAct -Trigger $trg -RunLevel Highest -Force | Out-Null
   Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -RunLevel Highest -Force | Out-Null
 } catch {
   Register-ScheduledTask -TaskName 'DSH-MihomoPanel' -Action $panelAct -Trigger $trg -Force | Out-Null
+  Register-ScheduledTask -TaskName 'DSH-MihomoCore' -Action $coreAct -Trigger $trg -Force | Out-Null
   Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -Force | Out-Null
 }
 
@@ -94,6 +97,10 @@ $lnk.Save()
 Write-Host '启动后台…'
 Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + (Join-Path $panelDst 'StartPanel.vbs') + '"')
 Start-Sleep -Seconds 3
+if (Test-Path (Join-Path $dst 'mihomo-windows-amd64.exe')) {
+  Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'StartMihomo.vbs') + '"')
+  Start-Sleep -Seconds 2
+}
 Start-Process -FilePath (Join-Path $dst 'Falcon.exe')
 
 Write-Host ''
