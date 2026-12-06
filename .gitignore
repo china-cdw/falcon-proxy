@@ -1,0 +1,21 @@
+# 运行时数据与产物，绝不入库
+*.exe
+*.log
+logs/
+config.yaml
+config.yaml.*
+proxy_orig.json
+state.json
+nodes.json
+sub.json
+results.json
+token.txt
+secret.txt
+cache.db
+geoip.metadb
+geosite.dat
+wintun.zip
+*.png
+*.jpg
+panel/token.txt
+panel/secret.txt

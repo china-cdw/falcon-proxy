@@ -1,0 +1,418 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+class DarkTable : ProfessionalColorTable
+{
+    public override Color ToolStripDropDownBackground { get { return P.Card; } }
+    public override Color ImageMarginGradientBegin { get { return P.Card; } }
+    public override Color ImageMarginGradientMiddle { get { return P.Card; } }
+    public override Color ImageMarginGradientEnd { get { return P.Card; } }
+    public override Color MenuBorder { get { return P.Line; } }
+    public override Color MenuItemBorder { get { return P.Card2; } }
+    public override Color MenuItemSelected { get { return P.Card2; } }
+    public override Color MenuItemSelectedGradientBegin { get { return P.Card2; } }
+    public override Color MenuItemSelectedGradientEnd { get { return P.Card2; } }
+    public override Color SeparatorDark { get { return P.Line; } }
+    public override Color SeparatorLight { get { return P.Line; } }
+}
+
+class TrayCtx : ApplicationContext
+{
+    MainForm form;
+    NotifyIcon ni;
+    ContextMenuStrip menu;
+    System.Windows.Forms.Timer timer;
+    Ov data = new Ov();
+    bool polling;
+    bool working;
+    string lastError = "";
+
+    public TrayCtx(MainForm f)
+    {
+        form = f;
+        f.Tray = this;
+        IntPtr h = f.Handle;
+
+        menu = new ContextMenuStrip();
+        menu.Font = P.F(9.5f);
+        menu.BackColor = P.Card;
+        menu.ForeColor = P.Text;
+        menu.Renderer = new ToolStripProfessionalRenderer(new DarkTable());
+        menu.RenderMode = ToolStripRenderMode.Professional;
+        menu.Opening += delegate { BuildMenu(); };
+
+        ni = new NotifyIcon();
+        ni.Icon = Ico.Good;
+        ni.Text = "游隼 Falcon";
+        ni.ContextMenuStrip = menu;
+        ni.Visible = true;
+        ni.DoubleClick += delegate { form.Flash(); };
+
+        timer = new System.Windows.Forms.Timer();
+        timer.Interval = 10000;
+        timer.Tick += delegate { Refresh(); };
+        timer.Start();
+        Refresh();
+    }
+
+    public void DebugShowMenu()
+    {
+        BuildMenu();
+        menu.Show(Cursor.Position);
+    }
+
+    ToolStripMenuItem Item(string text, Action act)
+    {
+        ToolStripMenuItem it = new ToolStripMenuItem(text);
+        it.ForeColor = P.Text;
+        if (act != null) { it.Click += delegate { act(); }; }
+        return it;
+    }
+
+    void BuildMenu()
+    {
+        for (int i = 0; i < menu.Items.Count; i++) { ToolStripItem oi = menu.Items[i]; if (oi != null) { oi.Dispose(); } }
+        menu.Items.Clear();
+        ToolStripMenuItem head = Item("系统代理：" + (data.ProxyOn ? "已开启" : "已关闭") + "    模式：" + ModeName(data.Mode), null);
+        head.Enabled = false;
+        head.Font = P.FB(9.5f);
+        menu.Items.Add(head);
+        if (lastError != "")
+        {
+            ToolStripMenuItem er = Item("后台异常：" + lastError, null);
+            er.Enabled = false;
+            er.ForeColor = P.Err;
+            menu.Items.Add(er);
+        }
+        menu.Items.Add(new ToolStripSeparator());
+
+        ToolStripMenuItem p = Item(data.ProxyOn ? "关闭系统代理（全部直连）" : "开启系统代理", delegate { ToggleProxy(!data.ProxyOn); });
+        p.Checked = data.ProxyOn;
+        menu.Items.Add(p);
+
+        ToolStripMenuItem modes = Item("代理模式", null);
+        modes.DropDownItems.Add(ModeItem("规则分流（国外代理、国内直连）", "rule"));
+        modes.DropDownItems.Add(ModeItem("全局代理（全部走代理）", "global"));
+        modes.DropDownItems.Add(ModeItem("直连不代理（最快）", "direct"));
+        menu.Items.Add(modes);
+
+        menu.Items.Add(new ToolStripSeparator());
+
+        ToolStripMenuItem main = Item("主出口：" + (data.MainNow == "" ? "-" : data.MainNow), null);
+        if (data.Pool.Count == 0) { ToolStripMenuItem empty = Item("（池里还没有节点）", null); empty.Enabled = false; main.DropDownItems.Add(empty); }
+        int pi = 0;
+        foreach (string n in data.Pool)
+        {
+            if (++pi > 12) { break; }
+            string nm = n;
+            ToolStripMenuItem mi = Item(NodeText(nm), delegate { SetGroupNode("主出口", nm); });
+            mi.Checked = nm == data.MainNow;
+            mi.CheckOnClick = false;
+            main.DropDownItems.Add(mi);
+        }
+        if (data.Pool.Count > 12) { main.DropDownItems.Add(Item("还有 " + (data.Pool.Count - 12) + " 个…（在主界面选）", delegate { form.Flash(); })); }
+        menu.Items.Add(main);
+
+        ToolStripMenuItem live = Item("直播 / 视频出口：" + (data.LiveNow == "" ? "-" : data.LiveNow), null);
+        int li = 0;
+        foreach (string n in data.LiveAll)
+        {
+            if (++li > 12) { break; }
+            string nm = n;
+            ToolStripMenuItem mi = Item(NodeText(nm), delegate { SetGroupNode("流媒体", nm); });
+            mi.Checked = nm == data.LiveNow;
+            live.DropDownItems.Add(mi);
+        }
+        if (data.LiveAll.Count > 12) { live.DropDownItems.Add(Item("还有 " + (data.LiveAll.Count - 12) + " 个…（在主界面选）", delegate { form.Flash(); })); }
+        menu.Items.Add(live);
+
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Item("自动择优（约 1-3 分钟）", AutoPick));
+        menu.Items.Add(Item("测延迟（当前池）", TestAll));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Item("打开主界面", delegate { form.Flash(); }));
+        menu.Items.Add(Item("打开网页面板", delegate { OpenUrl("http://127.0.0.1:10830/"); }));
+        menu.Items.Add(Item("查看日志", delegate { OpenUrl(@"D:\Tools\mihomo\panel\server.log"); }));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Item("重启后台（修好卡住/没网）", RestartPanel));
+        menu.Items.Add(Item("修复代理（一键全修）", delegate { RunSilent(@"D:\Tools\mihomo\fix_proxy.bat"); }));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Item("退出界面（代理继续运行）", Quit));
+    }
+
+    ToolStripMenuItem ModeItem(string text, string mode)
+    {
+        ToolStripMenuItem it = Item(text, delegate { SetMode(mode); });
+        it.Checked = data.Mode == mode;
+        return it;
+    }
+
+    static string ModeName(string m)
+    {
+        if (m == "global") { return "全局代理"; }
+        if (m == "direct") { return "直连不代理"; }
+        return "规则分流";
+    }
+
+    public void Refresh()
+    {
+        if (polling) { return; }
+        polling = true;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                string s = Api.Get("/api/overview");
+                Ov o = Ov.Parse(s);
+                try
+                {
+                    form.BeginInvoke((MethodInvoker)delegate
+                    {
+                        data = o;
+                        lastError = "";
+                        OnData();
+                    });
+                }
+                catch (Exception) { }
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    form.BeginInvoke((MethodInvoker)delegate
+                    {
+                        lastError = ex.Message;
+                        ni.Icon = Ico.Bad;
+                        ni.Text = Clip("游隼 Falcon\n后台没响应", 63);
+                    });
+                }
+                catch (Exception) { }
+            }
+            finally { polling = false; }
+        });
+    }
+
+    void OnData()
+    {
+        ni.Icon = data.ProxyOn ? Ico.Good : Ico.Off;
+        string t = "游隼 Falcon\n代理 " + (data.ProxyOn ? "开" : "关") + " · " + ModeName(data.Mode) + "\n主出口 " + (data.MainNow == "" ? "-" : data.MainNow) + (data.Busy ? "\n测试中…" : "");
+        ni.Text = Clip(t, 63);
+        if (form.Visible) { form.Apply(data); }
+    }
+
+    static string Clip(string s, int n)
+    {
+        if (s == null) { return ""; }
+        return s.Length <= n ? s : s.Substring(0, n);
+    }
+
+    void Run(string label, Func<string> work, Action<string> done)
+    {
+        if (working) { Balloon("正在忙", "上一个操作还没结束"); return; }
+        working = true;
+        Balloon(label, "已经开始，完成会再提醒你");
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string r = "";
+            string err = "";
+            try { r = work(); }
+            catch (Exception ex) { err = ex.Message; }
+            finally { working = false; }
+            try
+            {
+                form.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (err != "") { Balloon(label + "失败", err); }
+                    else { try { done(r); } catch (Exception e2) { Balloon(label + "出错", e2.Message); } }
+                    Refresh();
+                });
+            }
+            catch (Exception) { }
+        });
+    }
+
+    void ToggleProxy(bool on)
+    {
+        Run(on ? "开启系统代理" : "关闭系统代理", delegate
+        {
+            return Api.Post("/api/proxy", "{\"on\":" + (on ? "true" : "false") + "}", 40000);
+        }, delegate(string r)
+        {
+            if (r.IndexOf("\"ok\":true") < 0) { Balloon("切换失败", Err(r)); }
+            else { Balloon(on ? "系统代理已开启" : "系统代理已关闭", on ? "浏览器和软件重新走代理" : "现在全部直连，包括国外网站"); }
+        });
+    }
+
+    void SetMode(string m)
+    {
+        Run("切换模式", delegate { return Api.Post("/api/mode", "{\"mode\":\"" + m + "\"}", 90000); },
+            delegate(string r)
+            {
+                if (r.IndexOf("\"ok\":true") < 0) { Balloon("切换失败", Err(r)); }
+                else { Balloon("模式已切换", ModeName(m)); }
+            });
+    }
+
+    void SetGroupNode(string group, string name)
+    {
+        Run("切换出口", delegate { return Api.Post("/api/select", "{\"group\":\"" + group + "\",\"name\":\"" + name + "\"}", 90000); },
+            delegate(string r)
+            {
+                if (r.IndexOf("\"ok\":true") < 0) { Balloon("切换失败", Err(r)); }
+                else { Balloon("出口已切换", group + " → " + name); }
+            });
+    }
+
+    void AutoPick()
+    {
+        Run("自动择优", delegate { return Api.Post("/api/autopick", "{\"count\":6}", 600000); },
+            delegate(string r)
+            {
+                if (r.IndexOf("\"ok\":true") < 0) { Balloon("自动择优失败", Err(r)); return; }
+                Dictionary<string, object> d = J.Obj(r);
+                StringBuilder sb = new StringBuilder();
+                foreach (object x in J.L(d, "picked")) { if (sb.Length > 0) { sb.Append("、"); } sb.Append(Convert.ToString(x)); }
+                Balloon("自动择优完成", sb.Length == 0 ? "已应用" : "已选：" + sb.ToString());
+            });
+    }
+
+    void TestAll()
+    {
+        Run("测延迟", delegate { return Api.Post("/api/testall", "{}", 180000); },
+            delegate(string r)
+            {
+                if (r.IndexOf("\"ok\":true") < 0) { Balloon("测延迟失败", Err(r)); }
+                else { Balloon("测延迟完成", "打开主界面可以看结果"); }
+            });
+    }
+
+    static string Err(string r)
+    {
+        try
+        {
+            Dictionary<string, object> d = J.Obj(r);
+            string e = J.S(d, "error");
+            if (e == "busy") { return "后台正在跑别的任务，等它结束再试"; }
+            if (e != "") { return e; }
+        }
+        catch (Exception) { }
+        return r != null && r.Length > 120 ? r.Substring(0, 120) : r;
+    }
+
+    void Balloon(string title, string text)
+    {
+        try { ni.ShowBalloonTip(3500, title, text, ToolTipIcon.Info); }
+        catch (Exception) { }
+    }
+
+    string NodeText(string nm)
+    {
+        foreach (NodeInfo n in data.Nodes)
+        {
+            if (n.Name != nm) { continue; }
+            if (n.HasDelay && n.HasMbps) { return nm + "   " + n.Delay + "ms · " + n.Mbps.ToString("0.0") + "M"; }
+            if (n.HasDelay) { return nm + "   " + n.Delay + "ms"; }
+            break;
+        }
+        return nm;
+    }
+
+    void RestartPanel()
+    {
+        RunSilent(@"powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\Tools\mihomo\_restart_panel.ps1");
+        Balloon("正在重启后台", "大约 5 秒后自动恢复，代理不会中断");
+    }
+
+    void RunSilent(string cmd)
+    {
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            if (cmd.EndsWith(".bat"))
+            {
+                psi.FileName = "cmd.exe";
+                psi.Arguments = "/c \"" + cmd + "\"";
+            }
+            else
+            {
+                psi.FileName = "powershell.exe";
+                psi.Arguments = cmd.Substring(cmd.IndexOf("powershell.exe") + 15).Trim();
+            }
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            Process.Start(psi);
+        }
+        catch (Exception ex) { Balloon("执行失败", ex.Message); }
+    }
+
+    void OpenUrl(string url)
+    {
+        try { Process.Start(url); } catch (Exception ex) { Balloon("打开失败", ex.Message); }
+    }
+
+    void Quit()
+    {
+        try { timer.Stop(); ni.Visible = false; ni.Dispose(); } catch (Exception) { }
+        try { form.Hide(); form.Dispose(); } catch (Exception) { }
+        ExitThread();
+    }
+}
+
+static class Program
+{
+    static Mutex mutex;
+
+    [STAThread]
+    static void Main()
+    {
+        bool created = false;
+        try { mutex = new Mutex(true, "Local\\FalconApp", out created); }
+        catch (Exception) { created = true; }
+        if (!created)
+        {
+            MessageBox.Show("游隼 Falcon已经在运行了，看右下角托盘图标（绿色小圆点）。", "游隼 Falcon", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        GC.KeepAlive(mutex);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
+        {
+            try { File.AppendAllText(@"D:\Tools\mihomo\panel\desk.log", DateTime.Now.ToString("s") + " UI " + e.Exception + "\r\n"); } catch (Exception) { }
+        };
+        AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+        {
+            try { File.AppendAllText(@"D:\Tools\mihomo\panel\desk.log", DateTime.Now.ToString("s") + " FATAL " + e.ExceptionObject + "\r\n"); } catch (Exception) { }
+        };
+        Api.Init();
+        Ico.Init();
+        MainForm f = new MainForm();
+        TrayCtx tray = new TrayCtx(f);
+        string[] argv = Environment.GetCommandLineArgs();
+        bool show = false;
+        for (int i = 1; i < argv.Length; i++)
+        {
+            if (argv[i] == "--show") { show = true; }
+            if (argv[i] == "--page" && i + 1 < argv.Length) { f.StartPage = argv[i + 1]; show = true; }
+        }
+        if (show) { f.Show(); }
+        for (int i = 1; i < argv.Length; i++)
+        {
+            if (argv[i] == "--menu")
+            {
+                System.Windows.Forms.Timer mt = new System.Windows.Forms.Timer();
+                mt.Interval = 900;
+                mt.Tick += delegate { mt.Stop(); tray.DebugShowMenu(); };
+                mt.Start();
+            }
+        }
+        Application.Run(tray);
+    }
+}

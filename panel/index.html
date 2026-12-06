@@ -1,0 +1,191 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>节点选池面板</title>
+<style>
+body{font-family:-apple-system,"Segoe UI",Microsoft YaHei,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
+header{position:sticky;top:0;background:#171a21;padding:10px 18px;display:flex;gap:10px;align-items:center;border-bottom:1px solid #262b36;z-index:9;flex-wrap:wrap}
+h1{font-size:16px;margin:0 10px 0 0;font-weight:600}
+button{background:#2a3140;color:#e6e6e6;border:1px solid #3a4356;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:13px}
+button:hover{background:#333c4e}button.primary{background:#2f6fed;border-color:#2f6fed}button.auto{background:#1f7a44;border-color:#1f7a44}
+button:disabled{opacity:.45;cursor:default}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 10px;border-bottom:1px solid #1f242e;text-align:left;white-space:nowrap}
+th{color:#9aa4b5;font-weight:500;position:sticky;top:49px;background:#0f1115;cursor:pointer;user-select:none}
+th:hover{color:#d5dbe6}th .ar{font-size:10px;margin-left:3px;color:#2f6fed}
+tr:hover{background:#161a22}
+.ok{color:#5ac96f}.bad{color:#e05b5b}.slow{color:#e0b45b}.stale{color:#6b7385;text-decoration:line-through}
+.tag{font-size:11px;color:#8a94a6;border:1px solid #2a3140;border-radius:4px;padding:1px 5px;margin-left:6px}
+.age{font-size:10px;color:#6b7385;margin-left:4px}
+footer{position:sticky;bottom:0;background:#171a21;padding:10px 18px;border-top:1px solid #262b36;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#status,#fstatus{color:#8a94a6;font-size:12px}
+#fstatus.err{color:#e05b5b}#fstatus.okc{color:#5ac96f}
+#pick{color:#9aa4b5;font-size:12px}
+#subbar{display:flex;gap:10px;align-items:center;padding:9px 18px;background:#141821;border-bottom:1px solid #262b36;flex-wrap:wrap}
+#subbar .lab{font-size:12px;color:#9aa4b5;white-space:nowrap}
+#suburl{width:440px;max-width:46vw;background:#0f1115;border:1px solid #3a4356;color:#e6e6e6;border-radius:6px;padding:5px 8px;font-size:12px;outline:none}
+#suburl:focus{border-color:#2f6fed}
+#subst{color:#8a94a6;font-size:12px}
+#subst.okc{color:#5ac96f}#subst.err{color:#e05b5b}
+#adv{display:flex;gap:14px;padding:10px 18px;background:#12161e;border-bottom:1px solid #262b36;flex-wrap:wrap;align-items:flex-start}
+.advcol{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#9aa4b5}
+#rulestxt{width:430px;max-width:44vw;height:74px;background:#0f1115;border:1px solid #3a4356;color:#e6e6e6;border-radius:6px;padding:6px 8px;font-size:12px;font-family:Consolas,monospace;outline:none}
+#sublist{font-size:12px;color:#c7cedb;display:flex;flex-direction:column;gap:4px;max-width:56vw}
+.srow{display:flex;gap:8px;align-items:center}
+.srow .u{color:#8a94a6;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow .e{color:#e05b5b}
+#rulest{font-size:12px;color:#8a94a6}#rulest.okc{color:#5ac96f}#rulest.err{color:#e05b5b}
+</style></head><body>
+<header><h1>节点选池面板</h1>
+<button class="auto" onclick="autopick()" id="btnAuto">自动择优（测延迟+测速，自动应用）</button>
+<button onclick="testAll()" id="btnAllLat">全部测延迟</button>
+<button onclick="speedBatch()" id="btnBatch">测选中速度</button>
+<button onclick="checkAll(true)">全选</button><button onclick="checkAll(false)">全不选</button>
+<button id="btnTun" onclick="toggleTun()" title="TUN 模式：游戏和不认系统代理的软件也能走；切换会重启内核约 5 秒">TUN：关</button>
+<span id="status">加载中…</span></header>
+<div id="subbar"><span class="lab">订阅</span><input id="suburl" placeholder="粘贴机场订阅链接（http/https），留空则用上次保存的"><button class="primary" onclick="saveSub()" id="btnSub">保存并更新节点</button><span id="subst">读取订阅状态…</span></div>
+ <div id="adv"><div class="advcol"><span>自定义分流规则（一行一条：类型,值,出口；出口可写 流媒体 / 主出口 / 并发池 / 登录出口 / 出口 / DIRECT / REJECT）</span><textarea id="rulestxt" placeholder="DOMAIN-SUFFIX,example.com,主出口&#10;DOMAIN-KEYWORD,netflix,流媒体&#10;PROCESS-NAME,WeChat.exe,DIRECT"></textarea><div><button onclick="saveRules()">保存规则并生效</button> <span id="rulest"></span></div></div><div class="advcol"><span>已添加的订阅（可多条，按各自周期自动更新）</span><div id="sublist">读取中…</div></div></div>
+<table><thead><tr>
+<th onclick="sortBy('sel')">选</th>
+<th onclick="sortBy('label')" id="h-label">节点<span class="ar"></span></th>
+<th onclick="sortBy('entry')" id="h-entry">入口<span class="ar"></span></th>
+<th onclick="sortBy('delay')" id="h-delay">延迟<span class="ar"></span></th>
+<th onclick="sortBy('mbps')" id="h-mbps">速度 Mbps<span class="ar"></span></th>
+<th onclick="sortBy('score')" id="h-score">评分<span class="ar"></span></th>
+<th>操作</th>
+</tr></thead><tbody id="tb"></tbody></table>
+<footer><button class="primary" onclick="apply()" id="btnApply">应用勾选并重载</button><span id="fstatus"></span><span id="pick"></span></footer>
+<script>
+var TOKEN="__TOKEN__";
+var ALL=[],SEL={},RES={},POOL=[],sortKey="score",sortDir=-1,busy=false,STALE=10*60*1000;
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]})}
+function post(url,body){return fetch(url,{method:"POST",headers:{"Content-Type":"application/json","X-Panel":TOKEN},body:JSON.stringify(body||{})})
+  .then(function(r){return r.json().catch(function(){return {error:"HTTP "+r.status}}).then(function(d){if(!r.ok&&!d.error)d.error="HTTP "+r.status;return d})})}
+function get(url){return fetch(url,{headers:{"X-Panel":TOKEN}}).then(function(r){return r.json().catch(function(){return {error:"HTTP "+r.status}}).then(function(d){if(!r.ok&&!d.error)d.error="HTTP "+r.status;return d})})}
+function age(ts){if(!ts)return "";var s=Math.round((Date.now()-ts)/1000);if(s<60)return s+"秒前";if(s<3600)return Math.round(s/60)+"分钟前";return Math.round(s/3600)+"小时前"}
+function geo(n){var s=(n.name+" "+(n.label||"")+" "+(n.entry||"")).toLowerCase();
+  if(/jp|japan|日本|hk|香港/.test(s))return 1;
+  if(/kr|korea|韩国|tw|台湾/.test(s))return .9;
+  if(/sg|singapore|新加坡/.test(s))return .8;
+  if(/us|美国|ca|加拿大/.test(s))return .4;
+  return .6}
+function score(n){var r=RES[n.name]||{};var d=(typeof r.delay==="number"&&r.delay>0)?r.delay:900;var m=(typeof r.mbps==="number"&&r.mbps>0)?r.mbps:0;
+  d=Math.min(d,900);m=Math.min(m,800);return 0.45*(m/800)+0.35*(1-d/900)+0.20*geo(n)}
+function st(val,ts,kind){if(val===undefined)return ["-","",null];var old=ts&&(Date.now()-ts>STALE);
+  if(kind==="d"){if(val<0)return ["失败","bad",old];return [val+"ms",old?"stale":(val<300?"ok":val<800?"slow":"bad"),old]}
+  if(val<3)return [val+"",old?"stale":"bad",old];return [val+"",old?"stale":(val>=8?"ok":"slow"),old]}
+function render(){
+  var tb=document.getElementById("tb");tb.innerHTML="";
+  var view=ALL.map(function(n,i){return {n:n,i:i}});
+  view.sort(function(a,b){var A=a.n,B=b.n;
+    if(sortKey==="mbps"||sortKey==="delay"){var k=sortKey;var x=(RES[A.name]||{})[k],y=(RES[B.name]||{})[k];
+      var xm=(x===undefined||x<0),ym=(y===undefined||y<0);if(xm&&ym)return 0;if(xm)return 1;if(ym)return -1;return (x-y)*sortDir}
+    if(sortKey==="score"){return (score(A)-score(B))*sortDir}
+    var s=String(A[sortKey]||"").localeCompare(String(B[sortKey]||""),"zh");return s*sortDir});
+  ["label","entry","delay","mbps","score"].forEach(function(k){var el=document.getElementById("h-"+k);if(el)el.querySelector(".ar").textContent=sortKey===k?(sortDir>0?"▲":"▼"):""});
+  view.forEach(function(o){var n=o.n,i=o.i,tr=document.createElement("tr"),r=RES[n.name]||{};
+    var dl=st(r.delay,r.delayTs,"d"),sp=st(r.mbps,r.mbpsTs,"m"),sc=score(n);
+    var scls=sc>=.7?"ok":sc>=.5?"slow":"bad";
+    tr.innerHTML="<td><input type=\"checkbox\" data-i=\""+i+"\""+(SEL[n.name]?" checked":"")+"></td>"+
+      "<td>"+esc(n.label||n.name)+"<span class=\"tag\">"+esc(n.name)+"</span></td>"+
+      "<td>"+esc(n.entry)+"</td>"+
+      "<td class=\""+dl[1]+"\">"+dl[0]+(r.delayTs?"<span class=\"age\">"+age(r.delayTs)+"</span>":"")+"</td>"+
+      "<td class=\""+sp[1]+"\">"+sp[0]+(r.mbpsTs?"<span class=\"age\">"+age(r.mbpsTs)+"</span>":"")+"</td>"+
+      "<td class=\""+scls+"\">"+sc.toFixed(2)+"</td>"+
+      "<td><button onclick=\"testOne("+i+")\" "+(busy?"disabled":"")+">测延迟</button> <button onclick=\"speedOne("+i+")\" "+(busy?"disabled":"")+">测速</button></td>";
+    tb.appendChild(tr)});
+  tb.querySelectorAll("input[type=checkbox]").forEach(function(cb){cb.onchange=function(){SEL[ALL[+cb.dataset.i].name]=cb.checked;updStatus()}});
+  updStatus()}
+function updStatus(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]}).length;
+  var got=ALL.filter(function(n){return (RES[n.name]||{}).mbps!==undefined}).length;
+  document.getElementById("status").textContent="共 "+ALL.length+" 个，已选 "+sel+"，当前生效 "+(POOL||[]).length+"，已测速 "+got;
+  document.getElementById("btnBatch").disabled=sel===0||busy;
+  document.getElementById("btnApply").disabled=busy;
+  document.getElementById("btnAuto").disabled=busy;
+  document.getElementById("btnAllLat").disabled=busy;
+  document.getElementById("pick").textContent=POOL.length?("生效："+POOL.join(" / ")):""}
+function checkAll(v){ALL.forEach(function(n){SEL[n.name]=v});render()}
+var TUNON=false;
+function tunLabel(){var b=document.getElementById("btnTun");if(b){b.textContent="TUN："+(TUNON?"开":"关")}}
+function loadTun(){get("/api/status").then(function(d){if(d&&typeof d.tun==="boolean"){TUNON=d.tun;tunLabel()}}).catch(function(){})}
+function toggleTun(){var on=!TUNON,b=document.getElementById("btnTun"),fs=document.getElementById("fstatus");
+  b.disabled=true;b.textContent="切换中…";fs.className="";fs.textContent="正在"+(on?"开启":"关闭")+" TUN，内核要重启，约 5 秒…";
+  post("/api/tun",{on:on}).then(function(d){b.disabled=false;
+    if(d.error||d.ok===false){fs.className="err";fs.textContent="TUN 切换失败："+(d.error||"未知错误");}
+    else{TUNON=!!d.tun;fs.className="okc";fs.textContent="TUN 已"+(TUNON?"开启":"关闭")+"（内核已重启）";}
+    tunLabel();}).catch(function(e){b.disabled=false;fs.className="err";fs.textContent="TUN 切换失败：网络错误";tunLabel()});}
+function load(){loadTun();return get("/api/nodes").then(function(d){if(d.error){document.getElementById("status").textContent="加载失败："+d.error;return}
+  ALL=d.nodes;RES=d.results||{};POOL=d.selected||[];SEL={};POOL.forEach(function(n){SEL[n]=true});render()})}
+function gb(b){return (b/1073741824).toFixed(1)+"GB"}
+function subInfoText(info){if(!info)return "";var t=info.total||0,d=(info.download||0)+(info.upload||0),s="";
+  if(t>0)s="流量 "+gb(d)+" / "+gb(t);
+  if(info.expire>0){var dt=new Date(info.expire*1000);s+=(s?" · ":"")+"到期 "+dt.getFullYear()+"-"+(dt.getMonth()+1)+"-"+dt.getDate()}
+  return s}
+function loadSubs(){var st=document.getElementById("subst"),box=document.getElementById("sublist");
+ return get("/api/subs").then(function(d){
+  if(d.error){st.className="err";st.textContent="订阅读取失败："+d.error;return}
+  var its=d.items||[];
+  st.className="";st.textContent=its.length?("共 "+its.length+" 条订阅 · 当前 "+d.count+" 个节点"):("还没添加订阅，当前 "+d.count+" 个节点");
+  box.innerHTML="";
+  its.forEach(function(it){var row=document.createElement("div");row.className="srow";
+    row.innerHTML="<span>"+esc(it.name)+"</span><span class=\"u\" title=\""+esc(it.url)+"\">"+esc(it.url)+"</span><span>"+esc(it.intervalH)+"h</span><span>"+(it.updated?age(it.updated):"未更新")+"</span>"+(it.lastErr?("<span class=\"e\" title=\""+esc(it.lastErr)+"\">上次失败</span>"):"")+"<button onclick=\"delSub(\u0027"+esc(it.id)+"\u0027)\">删除</button>";
+    box.appendChild(row)});
+ }).catch(function(e){st.className="err";st.textContent="订阅读取失败："+e})}
+function delSub(id){if(!confirm("删除这条订阅？节点会留成手动节点，不会消失。"))return;
+ post("/api/subs/del",{id:id}).then(function(d){if(d.error&&!d.ok){alert("删除失败："+d.error);return}loadSubs();load()})}
+function showSubResult(d,st){if(!d.ok){st.className="err";st.textContent="更新失败："+(d.error||"未知错误")+(d.failed&&d.failed.length?("；"+d.failed.join("；")):"");return}
+ var bt=d.byType||{},parts=[];Object.keys(bt).forEach(function(k){parts.push(k+" "+bt[k])});
+ st.className="okc";st.textContent="更新成功："+d.total+" 个节点（"+parts.join(" / ")+"），已选 "+d.selected+" 个进池"+(d.failed&&d.failed.length?("；部分失败："+d.failed.join("；")):"")}
+function saveSub(){var u=document.getElementById("suburl").value.trim(),st=document.getElementById("subst");
+ if(busy){st.className="err";st.textContent="有测速在跑，等它结束";return}
+ if(!u){if(!confirm("没填新链接，要先把现有订阅全部更新一遍吗？"))return;
+  busy=true;updStatus();st.className="";st.textContent="正在更新全部订阅…";
+  post("/api/subs/update",{}).then(function(d){busy=false;updStatus();showSubResult(d,st);load().then(loadSubs)})
+  .catch(function(e){busy=false;updStatus();st.className="err";st.textContent="请求失败："+e});return}
+ busy=true;updStatus();st.className="";st.textContent="正在下载订阅、写配置并热重载（约 10-40 秒）…";
+ post("/api/subs/add",{url:u}).then(function(d){busy=false;updStatus();document.getElementById("suburl").value="";showSubResult(d,st);if(d.ok)return load().then(loadSubs)})
+ .catch(function(e){busy=false;updStatus();st.className="err";st.textContent="请求失败："+e})}
+function loadRules(){return get("/api/rules").then(function(d){if(d.error)return;
+ document.getElementById("rulestxt").value=(d.rules||[]).map(function(r){return r.type+","+r.value+","+r.target}).join("\n")})}
+function saveRules(){var el=document.getElementById("rulestxt"),st=document.getElementById("rulest"),lines=el.value.split(/\r?\n/).map(function(s){return s.trim()}).filter(Boolean),arr=[];
+ for(var i=0;i<lines.length;i++){var p=lines[i].split(",");if(p.length<3){st.className="err";st.textContent="第 "+(i+1)+" 行格式不对，要写成 类型,值,出口";return}arr.push({type:p[0].trim(),value:p.slice(1,p.length-1).join(",").trim(),target:p[p.length-1].trim()})}
+ if(busy){st.className="err";st.textContent="有测速在跑，等它结束";return}
+ busy=true;updStatus();st.className="";st.textContent="保存并重载配置…";
+ post("/api/rules",{rules:arr}).then(function(d){busy=false;updStatus();if(d.ok){st.className="okc";st.textContent="已保存 "+d.rules.length+" 条规则并生效"}else{st.className="err";st.textContent="保存失败："+(d.error||d.body||"未知")}})
+ .catch(function(e){busy=false;updStatus();st.className="err";st.textContent="请求失败："+e})}
+function testOne(i){var nm=ALL[i].name;return get("/api/test?name="+encodeURIComponent(nm)).then(function(d){
+  if(d.error){document.getElementById("status").textContent="测延迟失败："+d.error;return}
+  RES[nm]=Object.assign({},RES[nm]||{},{delay:d.delay,delayTs:Date.now()});render()})}
+function speedOne(i){var nm=ALL[i].name;document.getElementById("status").textContent="测速中："+nm;
+  return get("/api/speed?name="+encodeURIComponent(nm)).then(function(d){
+    if(d.error){document.getElementById("status").textContent="测速失败："+d.error+(d.error==="busy"?"（有测速在跑）":"");return}
+    RES[nm]=Object.assign({},RES[nm]||{},{mbps:d.mbps,mbpsTs:Date.now()});document.getElementById("status").textContent="测速完成："+nm+" "+d.mbps+" Mbps";render()})}
+function testAll(){if(busy)return;busy=true;updStatus();var i=0;
+  function step(){if(i>=ALL.length){busy=false;updStatus();document.getElementById("status").textContent="延迟测完";return}
+    testOne(i).then(function(){i++;document.getElementById("status").textContent="测延迟 "+i+"/"+ALL.length;setTimeout(step,80)},
+      function(){busy=false;updStatus();document.getElementById("status").textContent="测延迟中断"})}step()}
+function speedBatch(){var names=ALL.filter(function(n){return SEL[n.name]}).map(function(n){return n.name});
+  if(!names.length||busy)return;busy=true;updStatus();var k=0;
+  function go(){if(k>=names.length){busy=false;return load().then(function(){document.getElementById("status").textContent="速度测完 "+names.length+" 个"})}
+    document.getElementById("status").textContent="测速 "+(k+1)+"/"+names.length+"："+names[k];
+    post("/api/speedbatch",{names:[names[k]]}).then(function(d){
+      if(d.error){document.getElementById("status").textContent="测速中断："+d.error;busy=false;updStatus();return}
+      var m=(d.results||{})[names[k]];if(m!==null&&m!==undefined){RES[names[k]]=Object.assign({},RES[names[k]]||{},{mbps:m,mbpsTs:Date.now()})}
+      k++;render();go()})}go()}
+function autopick(){var f=document.getElementById("fstatus");
+  if(busy)return;
+  if(!confirm("自动择优会先测全部节点延迟，再给最快的 14 个测速，最后自动应用前 4 名。大约 1 分钟，期间会短暂切换测速出口（不影响你上网）。继续？"))return;
+  busy=true;updStatus();f.className="";f.textContent="自动择优中，约 1 分钟…";
+  post("/api/autopick",{count:4}).then(function(d){busy=false;updStatus();
+    if(d.error){f.className="err";f.textContent="择优失败："+d.error;return}
+    f.className="okc";f.textContent="已自动应用 "+d.picked.length+" 个："+d.picked.join(" / ");
+    return load().then(function(){var r=d.ranked||[];document.getElementById("status").textContent="择优完成："+r.slice(0,4).map(function(x){return x.name+" "+x.mbps+"M/"+x.delay+"ms/"+x.score}).join("；")})})
+  .catch(function(e){busy=false;updStatus();f.className="err";f.textContent="请求失败："+e})}
+function apply(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]});
+  var f=document.getElementById("fstatus");
+  if(!sel.length){f.className="err";f.textContent="至少要勾一个节点（空池会变成全部直连）";return}
+  if(!confirm("应用后会重载配置，当前连接会断开重连。应用 "+sel.length+" 个节点？"))return;
+  busy=true;updStatus();f.className="";f.textContent="应用中…";
+  post("/api/apply",{selected:sel}).then(function(d){busy=false;updStatus();
+    if(d.ok){f.className="okc";f.textContent="已应用 "+d.members+" 个节点";return load()}
+    f.className="err";f.textContent="应用失败："+(d.body||d.error||d.status)})
+  .catch(function(e){busy=false;updStatus();f.className="err";f.textContent="请求失败："+e})}
+load();loadSubs();loadRules();
+</script></body></html>
