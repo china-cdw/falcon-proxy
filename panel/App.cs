@@ -745,7 +745,7 @@ class MainForm : Form
 
     bool suppress;
     bool rebuilding;
-    bool selInit;
+    bool selEdited;
     readonly HashSet<string> checkedSet = new HashSet<string>();
     bool dirty = true;
     System.Windows.Forms.Timer searchDeb;
@@ -1169,6 +1169,7 @@ class MainForm : Form
             NodeInfo n = e.Item.Tag as NodeInfo;
             if (n != null) { if (e.Item.Checked) { checkedSet.Add(n.Name); } else { checkedSet.Remove(n.Name); } }
             dirty = true;
+            selEdited = true;
             UpdateSelCount();
         };
         lv.ColumnClick += (s, e) => SortBy(e.Column);
@@ -1510,6 +1511,7 @@ class MainForm : Form
                 SetFoot("订阅已更新：" + J.I(d, "total", 0) + " 个节点" + (types != "" ? "（" + types + "）" : "") + "，主出口：" + J.S(d, "mainNow"), P.Ok);
             }
             dirty = true;
+            selEdited = false;
             LoadSubsRules();
             if (Tray != null) { Tray.Refresh(); }
         });
@@ -1524,6 +1526,7 @@ class MainForm : Form
             if (d == null || !J.B(d, "ok")) { SetFoot("更新失败：" + ErrText(r), P.Err); return; }
             SetFoot("订阅已更新：" + J.I(d, "total", 0) + " 个节点，主出口：" + J.S(d, "mainNow"), P.Ok);
             dirty = true;
+            selEdited = false;
             LoadSubsRules();
         });
     }
@@ -1622,9 +1625,10 @@ class MainForm : Form
     public void Apply(Ov o)
     {
         Data = o;
-        if (!selInit && o.Nodes.Count > 0)
+        // 原来只在第一次 Apply 时同步一次勾选（selInit），之后服务端自动择优、订阅更新改了池子，
+        // 桌面这边的勾选永远是旧的，看着像没生效。只要用户没手动改过勾选，就一直跟随服务端。
+        if (!selEdited)
         {
-            selInit = true;
             checkedSet.Clear();
             foreach (NodeInfo n in o.Nodes) { if (n.Sel) { checkedSet.Add(n.Name); } }
         }
@@ -1635,7 +1639,7 @@ class MainForm : Form
             SyncProxyBtn();
             bMode.Text = ModeText(o.Mode);
             ckProxy.Checked = on;
-        ckTun.Checked = o.Tun;
+            ckTun.Checked = o.Tun;
             rbRule.Checked = o.Mode == "rule";
             rbGlobal.Checked = o.Mode == "global";
             rbDirect.Checked = o.Mode == "direct";
@@ -2170,7 +2174,10 @@ class MainForm : Form
         {
             if (kw != "" && n.Label.ToLower().IndexOf(kw) < 0 && n.Name.ToLower().IndexOf(kw) < 0) { continue; }
             string disp = CleanLabel(n.Label).Replace(" www", "").Trim();
-            if (IsJunk(disp)) { continue; }
+            // 被判成「机场信息节点」的行直接不显示，但 checkedSet/CheckedNames/UpdateSelCount
+            // 遍历的是 Data.Nodes —— 隐藏的节点会一直留在池子里、算进「勾选 N 个」，而且没法取消勾选。
+            // 所以凡是已勾选、已在服务端池中、正在使用的节点一律照常显示。
+            if (IsJunk(disp) && !checkedSet.Contains(n.Name) && !n.Sel && n.Name != Data.MainNow && n.Name != Data.LiveNow) { continue; }
             ListViewItem it = new ListViewItem(disp);
             it.Tag = n;
             it.Checked = checkedSet.Contains(n.Name);
@@ -2258,6 +2265,7 @@ class MainForm : Form
         }
         rebuilding = false;
         dirty = true;
+        selEdited = true;
         UpdateSelCount();
     }
 
@@ -2523,21 +2531,27 @@ class MainForm : Form
         });
     }
 
+    static string NamesJson(string key, List<string> names)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{").Append(J.Q(key)).Append(":[");
+        for (int i = 0; i < names.Count; i++) { if (i > 0) { sb.Append(","); } sb.Append(J.Q(names[i])); }
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
     void ApplySelected()
     {
         List<string> names = CheckedNames();
         if (names.Count == 0) { U.Info("至少要勾一个节点，否则没有出口可用。", true); return; }
-        StringBuilder sb = new StringBuilder();
-        sb.Append("{\"selected\":[");
-        for (int i = 0; i < names.Count; i++) { if (i > 0) { sb.Append(","); } sb.Append("\"" + names[i] + "\""); }
-        sb.Append("]}");
-        string body = sb.ToString();
+        string body = NamesJson("selected", names);
         string msg = "把这 " + names.Count + " 个节点设为加速池并立即生效吗？";
         if (!U.Confirm(msg)) { return; }
         RunAsync("正在应用配置…", () => Api.Post("/api/apply", body, 120000), r =>
         {
             if (r.IndexOf("\"ok\":true") < 0) { SetFoot("应用失败：" + ErrText(r), P.Err); U.Info("应用失败：\r\n" + ErrText(r), true); return; }
             dirty = false;
+            selEdited = false;
             SetFoot("配置已生效", P.Ok);
         });
     }
@@ -2550,11 +2564,7 @@ class MainForm : Form
         {
             if (!U.Confirm("勾了 " + names.Count + " 个，每个约 6 秒，全部测完约 " + (names.Count * 7) + " 秒。继续吗？")) { return; }
         }
-        StringBuilder sb = new StringBuilder();
-        sb.Append("{\"names\":[");
-        for (int i = 0; i < names.Count; i++) { if (i > 0) { sb.Append(","); } sb.Append("\"" + names[i] + "\""); }
-        sb.Append("]}");
-        string body = sb.ToString();
+        string body = NamesJson("names", names);
         int to = Math.Min(600000, 15000 + names.Count * 8000);
         RunAsync("正在测速（" + names.Count + " 个，约 " + (names.Count * 7) + " 秒）…", () => Api.Post("/api/speedbatch", body, to), r =>
         {
@@ -2569,6 +2579,7 @@ class MainForm : Form
         {
             if (r.IndexOf("\"ok\":true") < 0) { SetFoot("自动择优失败：" + ErrText(r), P.Err); return; }
             dirty = false;
+            selEdited = false;
             string picked = PickList(r);
             SetFoot("自动择优完成，已生效：" + picked, P.Ok);
         });
@@ -2579,7 +2590,8 @@ class MainForm : Form
         RunAsync("正在把没测过速度的节点排进后台队列…", () => Api.Post("/api/speedfill", "{}", 30000), r =>
         {
             if (r.IndexOf("\"ok\":true") < 0) { SetFoot("补测没能开始：" + ErrText(r), P.Err); return; }
-            if (r.IndexOf("\"total\":0") >= 0) { SetFoot("能连的节点都已经有速度数据了", P.Ok); return; }
+            Dictionary<string, object> d = J.Obj(r);
+            if (J.I(d, "total", -1) == 0) { SetFoot("能连的节点都已经有速度数据了", P.Ok); return; }
             SetFoot("补测已在后台开始，节点表的「速度」会逐个填上", P.Ok);
             if (Tray != null) { Tray.Refresh(); }
         });
@@ -2635,7 +2647,9 @@ class MainForm : Form
                 {
                     double total = J.D(inf, "total", 0), used = J.D(inf, "download", 0) + J.D(inf, "upload", 0), exp = J.D(inf, "expire", 0);
                     if (total > 0) { usage = " · 流量 " + Gb(used) + " / " + Gb(total); }
-                    if (exp > 0) { usage += " · 到期 " + new DateTime(1970, 1, 1).AddSeconds(exp).ToLocalTime().ToString("yyyy-MM-dd"); }
+                    // 必须标明 Utc：不带 Kind 的 DateTime 被 ToLocalTime() 当成本地时间处理，
+                    // 到期日会按本地时区偏移算错（SubText 里那份是对的）。
+                    if (exp > 0) { usage += " · 到期 " + new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(exp).ToLocalTime().ToString("yyyy-MM-dd"); }
                 }
                 if (J.B(d, "hasUrl"))
                 {
@@ -2771,10 +2785,19 @@ class LvCmp : IComparer
         else if (col == 0) { r = string.Compare(nx.Label, ny.Label); }
         else if (col == 1) { r = CmpNum(nx.HasDelay, nx.Delay, ny.HasDelay, ny.Delay); }
         else if (col == 2) { r = CmpNum(nx.HasMbps, nx.Mbps, ny.HasMbps, ny.Mbps); }
-        else if (col == 3) { r = string.Compare(nx.Entry, ny.Entry); }
+        else if (col == 3)
+        {
+            // 第 3 列显示的是「用途」（上网 / 直播 / —），原来却按 Entry（入口类型）排，顺序完全对不上。
+            // 没在用的节点一律沉到最后。
+            string sx = Sub(x, 3), sy = Sub(y, 3);
+            bool ex = sx == "" || sx == "—", ey = sy == "" || sy == "—";
+            if (ex != ey) { r = ex ? 1 : -1; }
+            else { r = string.Compare(sx, sy); }
+        }
         else { r = nx.Score().CompareTo(ny.Score()); }
         return desc ? -r : r;
     }
+    static string Sub(ListViewItem it, int i) { return it.SubItems.Count > i ? it.SubItems[i].Text : ""; }
     static int CmpNum(bool hx, double vx, bool hy, double vy)
     {
         if (!hx && !hy) { return 0; }

@@ -17,7 +17,8 @@ if (Get-Process -Name 'Falcon' -ErrorAction SilentlyContinue) {
 }
 
 # 升级：先停掉本项目的后台进程，避免文件占用和半更新
-foreach ($t in 'DSH-MihomoPanel', 'DSH-MihomoCore', 'DSH-MihomoTray', 'DSH-MihomoHealth') {
+# （Boot 是 install_health.ps1 注册的，漏了它的话升级过程中它会拿旧脚本跑）
+foreach ($t in 'DSH-MihomoPanel', 'DSH-MihomoCore', 'DSH-MihomoTray', 'DSH-MihomoHealth', 'DSH-MihomoBoot') {
   Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
 }
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*server.js*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -86,6 +87,21 @@ try {
   Register-ScheduledTask -TaskName 'DSH-MihomoTray' -Action $trayAct -Trigger $trg -Principal $principal -Force | Out-Null
 } catch {
   Write-Host ('注册自启任务失败：' + $_.Exception.Message) -ForegroundColor Yellow
+}
+
+# 自愈（每 5 分钟自检 + 登录时先保上网）：install_health.ps1 一直随包发布，却从来没有任何脚本调用它，
+# 所以装完之后这套东西一次都不会跑，「一键修好」之外完全没有兜底。这里补上。
+# 注意它注册的是 RunLevel Highest（最高权限）的任务 —— 自检要停掉提权启动的 TUN 内核、
+# 要开关虚拟网卡，普通权限做不到。注册失败不影响主安装流程。
+$ih = Join-Path $src 'install_health.ps1'
+if (Test-Path $ih) {
+  try {
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $ih -Dir $dst
+  } catch {
+    Write-Host ('注册自愈任务失败：' + $_.Exception.Message) -ForegroundColor Yellow
+  }
+} else {
+  Write-Host '  缺 install_health.ps1（跳过，自愈不会生效）' -ForegroundColor Yellow
 }
 
 # 记录实际安装目录，供卸载脚本读取（自定义 -Dir 时也能找到）

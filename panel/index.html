@@ -31,6 +31,9 @@ button:disabled{opacity:.45;cursor:default}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 input,textarea{background:var(--surface-3);border:1px solid var(--line);color:var(--text);border-radius:var(--radius);font-family:inherit}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
+/* JS 会给 body 打 data-busy="1"，但一直没写对应样式，「后端忙时整页只读」其实是个空功能 */
+body[data-busy="1"] .tablewrap,body[data-busy="1"] footer,body[data-busy="1"] #adv{opacity:.5;pointer-events:none}
+body[data-busy="1"] tbody tr{pointer-events:none}
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;min-width:680px}
 thead th{position:sticky;top:var(--head-h);z-index:2;background:var(--surface-2);color:var(--text-dim);font-weight:600;font-size:12px;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap;cursor:pointer;user-select:none}
@@ -133,7 +136,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 <footer><button class="primary" onclick="apply()" id="btnApply">应用勾选并重载</button><span id="fstatus"></span><span id="pick"></span></footer>
 <dialog id="dlg"><p id="dlgMsg" style="margin:0 0 16px"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="ghost" onclick="dlg.close()">取消</button><button class="danger" id="dlgOk">确定</button></div></dialog>
 <script>
-var ALL=[],SEL={},RES={},POOL=[],sortKey="score",sortDir=-1,busy=false,STALE=10*60*1000;
+var ALL=[],SEL={},RES={},POOL=[],sortKey="score",sortDir=-1,busy=false,STALE=10*60*1000,selDirty=false;
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]})}
 // 令牌通过 HttpOnly Cookie 下发，页面 JS 读不到；同源请求自动携带
 function post(url,body){return fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(body||{})})
@@ -143,24 +146,23 @@ function get(url){return fetch(url,{credentials:"same-origin"}).then(function(r)
 var ERRMAP={busy:"面板正忙（桌面端或托盘正在操作），稍后再试","missing token":"会话已过期，请刷新页面","bad host":"访问地址不被允许","bad origin":"来源不被允许"};
 function errText(e){var s=String(e||"");return ERRMAP[s]||s||"未知错误"}
 function age(ts){if(!ts)return "";var s=Math.round((Date.now()-ts)/1000);if(s<60)return s+"秒前";if(s<3600)return Math.round(s/60)+"分钟前";return Math.round(s/3600)+"小时前"}
-function geo(n){var s=(n.name+" "+(n.label||"")+" "+(n.entry||"")).toLowerCase();
-  if(/jp|japan|日本|hk|香港/.test(s))return 1;
-  if(/kr|korea|韩国|tw|台湾/.test(s))return .9;
-  if(/sg|singapore|新加坡/.test(s))return .8;
-  if(/us|美国|ca|加拿大/.test(s))return .4;
+// 国家/地区代码按整词匹配：子串匹配会把 Australia / Austria / Russia 判成美国，
+// 也会让随机十六进制节点名（S-ca1f...）碰巧命中 'ca'。与服务端 geoScore、桌面端保持一致。
+function codeHit(s,c){var i=s.indexOf(c);while(i>=0){
+  var a=i===0||!/[a-z0-9]/.test(s[i-1]),j=i+c.length,b=j>=s.length||!/[a-z0-9]/.test(s[j]);
+  if(a&&b)return true;i=s.indexOf(c,i+1)}return false}
+function geo(n){var s=(n.name+" "+(n.label||"")).toLowerCase();
+  if(codeHit(s,"jp")||codeHit(s,"hk")||codeHit(s,"tyo")||/japan|香港|东京|大阪|日本/.test(s))return 1;
+  if(codeHit(s,"kr")||codeHit(s,"tw")||/korea|台湾|台北|韩国|首尔/.test(s))return .9;
+  if(codeHit(s,"sg")||codeHit(s,"sin")||/singapore|新加坡/.test(s))return .8;
+  if(codeHit(s,"us")||codeHit(s,"usa")||codeHit(s,"ca")||codeHit(s,"lax")||/united states|canada|美国|加拿大|洛杉矶|圣何塞|西雅图/.test(s))return .4;
   return .6}
-// 评分只用于排序；未测速不给分（与桌面端一致）
+// 评分只用于排序。没测过速的节点不给分 —— 只测过延迟的节点速度按 0 算，
+// 分数会被压在 0.35 以下、却仍然显示一个数字，误导性很强；桌面端也是没测速直接给 0。
 function score(n){var r=RES[n.name]||{};
-  var hasD=(typeof r.delay==="number"&&r.delay>0),hasM=(typeof r.mbps==="number"&&r.mbps>0);
-  if(!hasD&&!hasM)return null;
-  var d=hasD?Math.min(r.delay,900):900,m=hasM?Math.min(r.mbps,800):0;
+  if(!(typeof r.mbps==="number"&&r.mbps>0))return null;
+  var d=(typeof r.delay==="number"&&r.delay>0)?Math.min(r.delay,900):900,m=Math.min(r.mbps,800);
   return 0.45*(m/800)+0.35*(1-d/900)+0.20*geo(n)}
-// 颜色由绝对阈值决定（不再由失真的分数决定），未测一律中性色
-function grade(n,r){var hasD=(typeof r.delay==="number"&&r.delay>0),hasM=(typeof r.mbps==="number"&&r.mbps>0);
-  if(!hasD&&!hasM)return "b-none";
-  if(hasD&&r.delay<200&&hasM&&r.mbps>=50)return "b-ok";
-  if((hasD&&r.delay<500)||(hasM&&r.mbps>=10))return "b-slow";
-  return "b-bad"}
 function st(val,ts,kind){if(val===undefined)return ["—","b-none",null];var old=ts&&(Date.now()-ts>STALE);
   if(kind==="d"){if(val<0)return ["失败","b-bad",old];return [val+"ms",old?"b-stale":(val<300?"b-ok":val<800?"b-slow":"b-bad"),old]}
   if(val<3)return [val+"",old?"b-stale":"b-bad",old];return [val+"",old?"b-stale":(val>=8?"b-ok":"b-slow"),old]}
@@ -177,6 +179,8 @@ function render(){
   var tb=document.getElementById("tb");tb.innerHTML="";
   var view=ALL.map(function(n,i){return {n:n,i:i}});
   view.sort(function(a,b){var A=a.n,B=b.n;
+    if(sortKey==="sel"){var x=SEL[A.name]?1:0,y=SEL[B.name]?1:0;if(x!==y)return (x-y)*sortDir;
+      return String(A.label||A.name).localeCompare(String(B.label||B.name),"zh")}
     if(sortKey==="mbps"||sortKey==="delay"){var k=sortKey,x=(RES[A.name]||{})[k],y=(RES[B.name]||{})[k];
       var xm=(x===undefined||x<0),ym=(y===undefined||y<0);if(xm&&ym)return 0;if(xm)return 1;if(ym)return -1;return (x-y)*sortDir}
     if(sortKey==="score"){var sa=score(A),sb=score(B);if(sa===null&&sb===null)return 0;if(sa===null)return 1;if(sb===null)return -1;return (sa-sb)*sortDir}
@@ -194,7 +198,7 @@ function render(){
       "<td class=\"num col-score\">"+(sc===null?"<span class=\"badge b-none\">未测</span>":Math.round(sc*100))+"</td>"+
       "<td><button onclick=\"testOne("+i+")\" "+(busy?"disabled":"")+">测延迟</button> <button onclick=\"speedOne("+i+")\" "+(busy?"disabled":"")+">测速</button></td>";
     tb.appendChild(tr)});
-  tb.querySelectorAll("input[type=checkbox]").forEach(function(cb){cb.onchange=function(){SEL[ALL[+cb.dataset.i].name]=cb.checked;updStatus()}});
+  tb.querySelectorAll("input[type=checkbox]").forEach(function(cb){cb.onchange=function(){SEL[ALL[+cb.dataset.i].name]=cb.checked;selDirty=true;updStatus()}});
   updStatus()}
 function updStatus(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]}).length;
   var got=ALL.filter(function(n){return (RES[n.name]||{}).mbps!==undefined}).length;
@@ -206,7 +210,13 @@ function updStatus(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]})
   document.getElementById("btnKill").disabled=busy;
   // 一个节点都没有时，底栏没有可应用的东西，按钮直接置灰（不再误导用户）
   document.getElementById("pick").textContent=POOL.length?("生效："+POOL.join(" / ")):""}
-function checkAll(v){ALL.forEach(function(n){SEL[n.name]=v});render()}
+function checkAll(v){ALL.forEach(function(n){SEL[n.name]=v});selDirty=true;render()}
+// 表头排序：表头 onclick="sortBy(...)" 一直调用一个没定义过的函数，点任何表头都抛
+// ReferenceError、排序完全没反应。同键再点一次翻转方向；数值列默认从大到小。
+function sortBy(k){
+  if(sortKey===k)sortDir=-sortDir;
+  else{sortKey=k;sortDir=(k==="mbps"||k==="score"||k==="sel")?-1:1}
+  render()}
 // 表头键盘可达
 document.querySelectorAll("thead th[onclick]").forEach(function(th){th.addEventListener("keydown",function(e){
   if(e.key==="Enter"||e.key===" "){e.preventDefault();th.click()}})});
@@ -217,6 +227,9 @@ function confirmBox(msg,onOk){
   var ok=document.getElementById("dlgOk");
   var h=function(){ok.removeEventListener("click",h);d.close();onOk()};
   ok.addEventListener("click",h);
+  // 取消 / Esc 关闭时也必须摘掉监听：否则监听器会越积越多，
+  // 下一次确认框点「确定」会把之前几次的回调一起跑一遍（重复删除、重复应用）。
+  d.addEventListener("close",function(){ok.removeEventListener("click",h)},{once:true});
   if(d.showModal)d.showModal();else if(confirm(msg))onOk();
 }
 var TUNON=false;
@@ -231,7 +244,12 @@ function toggleTun(){var on=!TUNON,b=document.getElementById("btnTun"),fs=docume
 function load(){loadTun();setState("loading","加载中…","正在读取节点列表");
   return get("/api/nodes").then(function(d){
     if(d.error){setState("error","读取失败："+errText(d.error),"确认 Falcon 已运行，面板在 127.0.0.1:10830");return}
-    ALL=d.nodes||[];RES=d.results||{};POOL=d.selected||[];SEL={};POOL.forEach(function(n){SEL[n]=true});
+    var old=SEL;
+    ALL=d.nodes||[];RES=d.results||{};POOL=d.selected||[];SEL={};
+    // 之前每次 load() 都用服务端的 selected 重建 SEL，用户刚勾好还没应用的改动会被悄悄冲掉
+    // （测速、存订阅、删订阅都会触发 load()）。用户动过勾选就保留他的选择，只丢掉已不存在的节点。
+    if(selDirty)ALL.forEach(function(n){SEL[n.name]=!!old[n.name]});
+    else POOL.forEach(function(n){SEL[n]=true});
     setState(ALL.length?null:"empty",ALL.length?"":"还没有节点",ALL.length?"":"在上方订阅栏粘贴机场订阅链接，点「保存并更新节点」");
     render()})
   .catch(function(e){setState("error","连不上面板服务",String((e&&e.message)||e)+"｜请确认 Falcon.exe 正在运行")})}
@@ -273,7 +291,7 @@ function doSaveSub(u,st){
   var req=u?post("/api/subs/add",{url:u}):post("/api/subs/update",{});
   req.then(function(d){busy=false;updStatus();
     if(u)document.getElementById("suburl").value="";
-    showSubResult(d,st);if(d.ok)return load().then(loadSubs)})
+    showSubResult(d,st);if(d.ok){selDirty=false;return load().then(loadSubs)}})
   .catch(function(e){busy=false;updStatus();st.className="err";st.textContent="请求失败："+errText((e&&e.message)||e)})}
 // 规则读取失败时禁用保存按钮，避免误清空用户规则
 var RULESOK=false;
@@ -303,13 +321,18 @@ function testAll(){if(busy)return;busy=true;updStatus();var i=0;
     testOne(i).then(function(){i++;document.getElementById("status").textContent="测延迟 "+i+"/"+ALL.length;setTimeout(step,80)},
       function(){busy=false;updStatus();document.getElementById("status").textContent="测延迟中断"})}step()}
 function speedBatch(){var names=ALL.filter(function(n){return SEL[n.name]}).map(function(n){return n.name});
-  if(!names.length||busy)return;busy=true;updStatus();var k=0;
-  function go(){if(k>=names.length){busy=false;return load().then(function(){document.getElementById("status").textContent="速度测完 "+names.length+" 个"})}
-    document.getElementById("status").textContent="测速 "+(k+1)+"/"+names.length+"："+names[k];
-    post("/api/speedbatch",{names:[names[k]]}).then(function(d){
-      if(d.error){document.getElementById("status").textContent="测速中断："+errText(d.error);busy=false;updStatus();return}
-      var m=(d.results||{})[names[k]];if(m!==null&&m!==undefined){RES[names[k]]=Object.assign({},RES[names[k]]||{},{mbps:m,mbpsTs:Date.now()})}
-      k++;render();go()})}go()}
+  if(!names.length||busy)return;busy=true;updStatus();
+  document.getElementById("status").textContent="测速中（"+names.length+" 个）…";
+  // 服务端 /api/speedbatch 自己就会把整个数组串行排好队，
+  // 以前这里一次只发一个名字，等于每个节点都单开一次请求，服务端的队列和 batchBusy 全成了摆设。
+  // 改成一次发全部，测速期间轮询 /api/nodes 拿服务端已经落盘的结果来刷新进度。
+  var poll=setInterval(function(){get("/api/nodes").then(function(d){if(d&&!d.error){RES=d.results||RES;render()}}).catch(function(){})},3000);
+  post("/api/speedbatch",{names:names}).then(function(d){
+    clearInterval(poll);busy=false;updStatus();
+    if(d.error){document.getElementById("status").textContent="测速中断："+errText(d.error);return}
+    var rs=d.results||{};Object.keys(rs).forEach(function(k){if(rs[k]!==null&&rs[k]!==undefined)RES[k]=Object.assign({},RES[k]||{},{mbps:rs[k],mbpsTs:Date.now()})});
+    return load().then(function(){document.getElementById("status").textContent="速度测完 "+names.length+" 个"})})
+  .catch(function(e){clearInterval(poll);busy=false;updStatus();document.getElementById("status").textContent="测速中断："+errText((e&&e.message)||e)})}
 function autopick(){var f=document.getElementById("fstatus");
   if(busy)return;
   confirmBox("自动择优会先测全部节点延迟，再给最快的 14 个测速，最后自动应用前 4 名。大约 1 分钟，期间会短暂切换测速出口（不影响你上网）。继续？",function(){
@@ -317,6 +340,7 @@ function autopick(){var f=document.getElementById("fstatus");
   post("/api/autopick",{count:4}).then(function(d){busy=false;updStatus();
     if(d.error){f.className="err";f.textContent="择优失败："+errText(d.error);return}
     f.className="okc";f.textContent="已自动应用 "+(d.picked||[]).length+" 个："+(d.picked||[]).join(" / ");
+    selDirty=false;
     return load().then(function(){var r=d.ranked||[];document.getElementById("status").textContent="择优完成："+r.slice(0,4).map(function(x){return x.name+" "+x.mbps+"M/"+x.delay+"ms/"+x.score}).join("；")})})
   .catch(function(e){busy=false;updStatus();f.className="err";f.textContent="请求失败："+errText((e&&e.message)||e)})})}
 function apply(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]});
@@ -325,7 +349,7 @@ function apply(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]});
   confirmBox("应用后会重载配置，当前连接会断开重连。应用 "+sel.length+" 个节点？",function(){
   busy=true;updStatus();f.className="";f.textContent="应用中…";
   post("/api/apply",{selected:sel}).then(function(d){busy=false;updStatus();
-    if(d.ok){f.className="okc";f.textContent="已应用 "+d.members+" 个节点";return load()}
+    if(d.ok){f.className="okc";f.textContent="已应用 "+d.members+" 个节点";selDirty=false;return load()}
     f.className="err";f.textContent="应用失败："+errText(d.body||d.error||d.status)})
   .catch(function(e){busy=false;updStatus();f.className="err";f.textContent="请求失败："+errText((e&&e.message)||e)})})}
 function killConns(){var f=document.getElementById("fstatus");
@@ -343,9 +367,9 @@ function loadLan(){return get("/api/overview").then(function(d){
     var p=document.getElementById("lanpass");p.dataset.raw=d.lanPass||"";p.textContent="••••••••";p.dataset.host=ips[0]||"";p.dataset.port=d.port||10820;}
   else{document.getElementById("lanips").textContent="";}
  }).catch(function(){})}
-document.getElementById("lanOn").onchange=function(){var on=this.checked,fs=document.getElementById("status");
- post("/api/lan",{on:on}).then(function(d){if(d.error){this.checked=!on;fs.textContent="局域网共享切换失败："+errText(d.error);return}loadLan();load()})
- .catch(function(e){this.checked=!on;fs.textContent="局域网共享切换失败：网络错误"})};
+document.getElementById("lanOn").onchange=function(){var cb=this,on=cb.checked,fs=document.getElementById("status");
+ post("/api/lan",{on:on}).then(function(d){if(d.error){cb.checked=!on;fs.textContent="局域网共享切换失败："+errText(d.error);return}loadLan();load()})
+ .catch(function(e){cb.checked=!on;fs.textContent="局域网共享切换失败：网络错误"})};
 document.getElementById("lanEye").onclick=function(){var p=document.getElementById("lanpass"),raw=p.dataset.raw||"";
  p.textContent=(p.textContent.indexOf("•")>=0)?raw:"••••••••";this.textContent=(this.textContent==="显示")?"隐藏":"显示"};
 document.getElementById("lanCopy").onclick=function(){var p=document.getElementById("lanpass"),raw=p.dataset.raw||"";
@@ -356,9 +380,22 @@ document.getElementById("lanCopy").onclick=function(){var p=document.getElementB
   function set(){document.documentElement.style.setProperty("--head-h",Math.ceil(h.getBoundingClientRect().height)+"px")}
   if(window.ResizeObserver){new ResizeObserver(set).observe(h)}else{window.addEventListener("resize",set)}
   set()})();
-// 后端忙时整页只读
+// 后端忙时整页只读；后台补测速时顺便把进度和结果刷出来
+var wasFilling=false;
 setInterval(function(){get("/api/status").then(function(d){
-  if(d&&d.busy)document.body.setAttribute("data-busy","1");else document.body.removeAttribute("data-busy");
+  if(!d||d.error)return;
+  if(d.busy)document.body.setAttribute("data-busy","1");else document.body.removeAttribute("data-busy");
+  var f=d.fill;
+  if(f&&f.on){
+    document.getElementById("status").textContent="后台补测速 "+(f.done+f.fail)+"/"+f.total+(f.fail?("（失败 "+f.fail+"）"):"");
+    // 自动择优只给前 14 个测了速，剩下交给后台慢慢补；不刷新的话速度列会一直空着
+    get("/api/nodes").then(function(x){if(x&&!x.error){RES=x.results||RES;render()}}).catch(function(){});
+    wasFilling=true;
+  }else if(wasFilling){
+    wasFilling=false;
+    get("/api/nodes").then(function(x){if(x&&!x.error){RES=x.results||RES;render()}}).catch(function(){});
+    document.getElementById("status").textContent="后台补测速完成";
+  }
 }).catch(function(){})},15000);
 load();loadSubs();loadRules();loadLan();
 

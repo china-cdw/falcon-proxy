@@ -69,6 +69,11 @@ class TrayHook : NativeWindow
 
 class TrayCtx : ApplicationContext
 {
+    // 一律用绝对路径：裸名 "powershell.exe" 会先在程序所在目录找，
+    // 而安装目录在用户可写的 LOCALAPPDATA 下，等于给「同名文件顶替」留了口子。
+    static readonly string PS_EXE = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+    static readonly string CMD_EXE = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+
     MainForm form;
     NotifyIcon ni;
     TrayHook hook;
@@ -98,9 +103,9 @@ class TrayCtx : ApplicationContext
         menu.ForeColor = MenuText;
         menu.Renderer = new ToolStripProfessionalRenderer(new LightTable());
         menu.RenderMode = ToolStripRenderMode.Professional;
-        // 不用 Opening 事件：WinForms 是先按旧内容定位再在 Opening 里重建，
-        // 菜单会按重建前的尺寸摆位置，最后几项容易被任务栏截掉。
-        menu.Opening += delegate { BuildMenu(); };
+        // 不注册 Opening：菜单内容在 MouseUp 里已经重建过，Opening 再重建一次
+        // 会把刚显示出来的菜单项 Dispose 掉（偶发空白项、点不中、菜单尺寸抖动）。
+        // 数据靠 10 秒一次的 Refresh() 刷新，够新。
 
         ni = new NotifyIcon();
         ni.Icon = Ico.Tray;
@@ -404,7 +409,7 @@ class TrayCtx : ApplicationContext
         Process proc = null;
         try
         {
-            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + ps + "\" " + arg);
+            ProcessStartInfo psi = new ProcessStartInfo(PS_EXE, "-NoProfile -ExecutionPolicy Bypass -File \"" + ps + "\" " + arg);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
@@ -607,12 +612,12 @@ class TrayCtx : ApplicationContext
             ProcessStartInfo psi = new ProcessStartInfo();
             if (cmd.EndsWith(".bat"))
             {
-                psi.FileName = "cmd.exe";
+                psi.FileName = CMD_EXE;
                 psi.Arguments = "/c \"" + cmd + "\"";
             }
             else
             {
-                psi.FileName = "powershell.exe";
+                psi.FileName = PS_EXE;
                 psi.Arguments = cmd.Substring(cmd.IndexOf("powershell.exe") + 15).Trim();
             }
             psi.UseShellExecute = false;
@@ -649,19 +654,74 @@ class TrayCtx : ApplicationContext
     {
         DialogResult dr = MessageBox.Show("完全退出会关闭系统代理，并停止内核和后台服务。\r\n以后要重新启动，双击桌面「游隼 Falcon」图标。\r\n\r\n确定完全退出吗？", "游隼 Falcon · 完全退出", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (dr != DialogResult.OK) { return; }
+        bool proxyOff = false, coreDown = false;
         try
         {
-            try { Api.Post("/api/proxy", "{\"on\":false}", 15000); } catch (Exception) { }
+            // 面板要是已经挂了，/api/proxy 会失败；失败还继续往下走的话，
+            // 系统代理会一直指着已经死掉的内核 —— 用户直接断网，而且完全不知道原因。
+            // 所以必须确认代理真的关掉了，不行就直接调 set_proxy.ps1。
+            try { Api.Post("/api/proxy", "{\"on\":false}", 15000); proxyOff = true; } catch (Exception) { }
+            if (!proxyOff)
+            {
+                try
+                {
+                    string sp = Path.Combine(FDir.Root, "set_proxy.ps1");
+                    if (File.Exists(sp))
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(PS_EXE, "-NoProfile -ExecutionPolicy Bypass -File \"" + sp + "\" -On 0");
+                        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                        Process p = Process.Start(psi);
+                        if (p != null) { p.WaitForExit(15000); proxyOff = true; }
+                    }
+                }
+                catch (Exception) { }
+            }
             try { File.WriteAllText(Path.Combine(FDir.Root, "fully-quit.flag"), DateTime.Now.ToString("s") + "\r\n"); } catch (Exception) { }
             KillByDir("wscript.exe", FDir.Root);
             KillByDir("cscript.exe", FDir.Root);
             KillByDir("mihomo-windows-amd64.exe", FDir.Root);
+            // 开着 TUN 时内核是提权进程，上面的 Kill 会被拒绝。这里补一次提权停核（会弹 UAC）。
+            if (CoreStillUp(FDir.Root))
+            {
+                try
+                {
+                    string rs = Path.Combine(FDir.Root, "_restart_core.ps1");
+                    if (File.Exists(rs))
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(PS_EXE, "-NoProfile -ExecutionPolicy Bypass -File \"" + rs + "\" -KillOnly");
+                        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                        Process p = Process.Start(psi);
+                        if (p != null) { p.WaitForExit(120000); }
+                    }
+                }
+                catch (Exception) { }
+            }
+            coreDown = !CoreStillUp(FDir.Root);
             KillServer();
         }
         catch (Exception) { }
         try { ni.Visible = false; } catch (Exception) { }
-        try { MessageBox.Show("已完全退出，系统代理已关闭。\r\n双击桌面「游隼 Falcon」图标可以重新启动。", "游隼 Falcon", MessageBoxButtons.OK, MessageBoxIcon.Information); } catch (Exception) { }
+        string msg = "双击桌面「游隼 Falcon」图标可以重新启动。";
+        if (!proxyOff) { msg = "注意：系统代理没能关闭！\r\n请到「Internet 选项 → 连接 → 局域网设置」里取消代理，否则上不了网。\r\n\r\n" + msg; }
+        else if (!coreDown) { msg = "注意：内核没能停掉（开着 TUN 时需要管理员权限，可能被拒绝了）。\r\n\r\n" + msg; }
+        try { MessageBox.Show("已退出。\r\n" + msg, "游隼 Falcon", MessageBoxButtons.OK, proxyOff && coreDown ? MessageBoxIcon.Information : MessageBoxIcon.Warning); } catch (Exception) { }
         Quit();
+    }
+
+    static bool CoreStillUp(string dir)
+    {
+        try
+        {
+            ManagementObjectSearcher q = new ManagementObjectSearcher("select CommandLine,ExecutablePath from Win32_Process where Name='mihomo-windows-amd64.exe'");
+            foreach (ManagementBaseObject raw in q.Get())
+            {
+                string cl = Convert.ToString(raw["CommandLine"]) ?? "";
+                string ep = Convert.ToString(raw["ExecutablePath"]) ?? "";
+                if (cl.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0 || ep.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0) { return true; }
+            }
+        }
+        catch (Exception) { }
+        return false;
     }
 
     // 只杀命令行/可执行路径落在本安装目录里的进程，避免误杀别的同名程序

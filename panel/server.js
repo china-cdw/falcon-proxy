@@ -30,9 +30,10 @@ const SECRETF = path.join(PANEL, 'secret.txt');
 const EXE = path.join(DIR, 'mihomo-windows-amd64.exe');
 const SPEED_URL = 'https://hnd-jp-ping.vultr.com/vultr.com.100MB.bin';
 const TEST_URL = 'https://www.gstatic.com/generate_204';
-// 健康探测只认 200/204：原来用 https://api.ipify.org，国内直连/部分线路会超时返回 000，
-// 于是 /api/net 恒定 false —— 界面永远显示「连不上外网」，还会误触发重启内核。
-const HEAL_URLS = ['https://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204', 'http://www.gstatic.com/generate_204'];
+// 走代理口（MIXED_PORT）的探测必须命中和用户真实流量同一条线：MATCH → 出口 → 主出口。
+// 以前混用了 www.gstatic.com，而分流规则把 gstatic 指到「登录出口」，
+// 于是主出口坏掉时探测仍然成功，heal 会报「网络本来是通的」并放弃修复。
+const HEAL_URLS = ['https://cp.cloudflare.com/generate_204', 'https://www.cloudflare.com/cdn-cgi/trace', 'https://1.1.1.1/cdn-cgi/trace'];
 const G_STREAM = '流媒体', G_MAIN = '主出口', G_POOL = '并发池', G_LOGIN = '登录出口', G_LOGINPOOL = '登录池', G_TEST = '测速出口', G_OUT = '出口';
 
 function log(s) {
@@ -113,7 +114,13 @@ function readState() {
   const mode = (s && (s.mode === 'global' || s.mode === 'direct')) ? s.mode : 'rule';
   const tun = !!(s && s.tun);
   const lan = !!(s && s.allowLan);
-  if (s && Array.isArray(s.selected) && s.selected.length) return { selected: s.selected.filter(validName), head: head, mode: mode, tun: tun, allowLan: lan };
+  // 存过的节点名如果全部失效（比如订阅换了一批、节点被删），不能返回空数组：
+  // buildConfig 拿到空 sel 会直接返回 null，之后每次应用都报「空选择」，只能靠自动择优救。
+  // 退回默认节点，让面板至少是可用的。
+  if (s && Array.isArray(s.selected) && s.selected.length) {
+    const keep = s.selected.filter(validName);
+    if (keep.length) return { selected: keep, head: head, mode: mode, tun: tun, allowLan: lan };
+  }
   return { selected: NODES.filter(n => n.defaultOn).map(n => n.name), head: head, mode: mode, tun: tun, allowLan: lan };
 }
 function saveState(sel, head, mode, tun) {
@@ -188,6 +195,30 @@ function maskSub(u) {
     return x.protocol + '//' + x.host + '/***';
   } catch (e) { return '<无效地址>'; }
 }
+// 把 IPv6 展开成 8 个 16 位组；含 :: 压缩、尾部内嵌 IPv4（::ffff:127.0.0.1）。无法解析返回 null
+function expandV6(s) {
+  let t = String(s || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const cut = t.lastIndexOf(':');
+  if (cut >= 0 && t.slice(cut + 1).indexOf('.') >= 0) {
+    const p = t.slice(cut + 1).split('.');
+    if (p.length !== 4 || p.some(x => !/^\d{1,3}$/.test(x))) return null;
+    const n = p.map(Number);
+    if (n.some(x => x > 255)) return null;
+    t = t.slice(0, cut + 1) + (((n[0] << 8) | n[1]).toString(16)) + ':' + (((n[2] << 8) | n[3]).toString(16));
+  }
+  const parts = t.split('::');
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(':') : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  if (parts.length === 1 && head.length !== 8) return null;
+  const fill = 8 - head.length - tail.length;
+  if (fill < 0) return null;
+  const groups = head.concat(new Array(fill).fill('0'), tail);
+  if (groups.length !== 8) return null;
+  const out = [];
+  for (const g of groups) { if (!/^[0-9a-f]{1,4}$/.test(g)) return null; out.push(parseInt(g, 16)); }
+  return out;
+}
 // 拒绝私网/回环/链路本地/元数据地址，防 SSRF
 function isPrivateIP(ip) {
   let s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase();
@@ -202,6 +233,13 @@ function isPrivateIP(ip) {
     const head = parseInt(s.split(':')[0] || '0', 16) || 0;
     if ((head & 0xfe00) === 0xfc00) return true;   // fc00::/7 唯一本地地址
     if ((head & 0xffc0) === 0xfe80) return true;   // fe80::/10 链路本地
+    // 末 32 位映射到 IPv4 的写法还有十六进制形式：::ffff:7f00:1、0:0:0:0:0:ffff:127.0.0.1、::7f00:1。
+    // 上面的 head 取首组都是 0，全都会漏判成「公网」，等于 SSRF 防护有个洞。
+    const g = expandV6(s);
+    if (g && g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0xffff || g[5] === 0)) {
+      if (g[5] === 0 && g[6] === 0 && g[7] === 0) return true;
+      return isPrivateV4([(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255]);
+    }
     return false;
   }
   // 非标准写法：十进制 / 八进制 / 十六进制 IP，转成数值后按 IPv4 规则判
@@ -507,8 +545,8 @@ function parseUserInfo(h) {
 const CLASHUA = 'clash-verge/v1.7.7';
 // 机场（v2board 等）只在 Clash 系 UA 下返回 subscription-userinfo 头，v2rayN UA 只给节点正文。
 // 所以正文照旧用 v2rayN UA 拿，流量/到期再单独用 Clash UA 拉一次响应头（不要正文）。
-function probeUserInfo(url, cb) {
-  curlSub(url, false, r => { cb(parseUserInfo(r.headers)); }, CLASHUA);
+function probeUserInfo(url, viaProxy, cb) {
+  curlSub(url, viaProxy, r => { cb(parseUserInfo(r.headers)); }, CLASHUA);
 }
 function curlSub(url, viaProxy, cb, ua) {
   const chk = safeSubUrl(url);
@@ -566,11 +604,12 @@ function fetchSubNodes(url, cb) {
   const attempt = (viaProxy, done) => curlSub(url, viaProxy, r => {
     if (r.err) return done({ err: '下载失败：' + String(r.stderr || r.err.message).slice(0, 120) });
     const parsed = parseSubText(r.body);
-    if (parsed.error === 'clash') return done({ err: '这个订阅只提供 Clash/YAML 格式，暂时导不了（v2rayN 会先用转换服务再导入）' });
     if (!parsed.nodes || !parsed.nodes.length) return done({ err: '下载到了内容但没有可识别的节点（' + r.body.length + ' 字节）', kind: parsed.kind });
     const info = parseUserInfo(r.headers);
     if (info) return done({ nodes: parsed.nodes, byType: parsed.byType, unsupported: parsed.unsupported, info: info, kind: parsed.kind });
-    probeUserInfo(url, info2 => {
+    // 补拉流量/到期信息必须沿用刚才成功的通道：订阅只有走代理才拿得到时，
+    // 这里写死直连会让流量和到期永远显示「未知」。
+    probeUserInfo(url, viaProxy, info2 => {
       done({ nodes: parsed.nodes, byType: parsed.byType, unsupported: parsed.unsupported, info: info2, kind: parsed.kind });
     });
   });
@@ -693,9 +732,14 @@ function refreshSubs(opts, cb) {
       if (pre) sub.items = pre;
       saveSub(sub);
       log('subs refreshed ' + nodes.length + ' nodes, items=' + items.length + ' sel=' + sel.length);
-      cb({ ok: true, total: nodes.length, byType: byType, unsupported: uns, selected: sel.length, members: ar.members,
-        info: good[0].r.info || null, kind: good[0].r.kind, items: items.length,
-        failed: out.filter(x => !(x.r && x.r.nodes)).map(x => x.it.name + '：' + x.it.lastErr) });
+      // 桌面端会从返回值里读 mainNow 来显示「主出口：xxx」，以前这里根本没返回，界面上永远是空的。
+      api('GET', '/proxies/' + encodeURIComponent(G_MAIN), null, (e, c, b) => {
+        let now = '';
+        try { now = JSON.parse(b || '{}').now || ''; } catch (x) {}
+        cb({ ok: true, total: nodes.length, byType: byType, unsupported: uns, selected: sel.length, members: ar.members,
+          mainNow: now, info: good[0].r.info || null, kind: good[0].r.kind, items: items.length,
+          failed: out.filter(x => !(x.r && x.r.nodes)).map(x => x.it.name + '：' + x.it.lastErr) });
+      });
     });
   };
   const next = () => {
@@ -822,9 +866,16 @@ function buildConfig(selected, modeOverride) {
   const useMode = (modeOverride === 'global' || modeOverride === 'direct' || modeOverride === 'rule') ? modeOverride : (st0.mode || 'rule');
   const indep = names.filter(n => INDEPENDENT[n]);
   const liveSel = sel.filter(n => INDEPENDENT[n]);
-  const liveList = ordered((liveSel.length ? liveSel : indep).slice(0, 4), st0.head[G_STREAM]);
+  // 流媒体组绝不能为空（空组 = 配置校验失败 = 每次应用都报「配置校验不通过」）。
+  // 只勾选了共享入口的节点时 liveSel/indep 都是空的，这时退回 sel。
+  const liveSrc = liveSel.length ? liveSel : (indep.length ? indep : sel);
+  const liveList = ordered(liveSrc.slice(0, 4), st0.head[G_STREAM]);
   const mainList = ordered(sel, st0.head[G_MAIN]);
-  let loginList = ['HY2-TOKYO', 'XC-JP-AI', 'XC-KR-AI', 'XC-SG-AI'].filter(isUsable).slice(0, 4);
+  // 登录组优先用测过延迟、且延迟最低的独立入口；没有测速数据就退回独立入口/已选节点。
+  // （原来写死了一串作者自己机场的节点名，订阅节点叫 S-<sha1>，永远匹配不上。）
+  const res0 = readRes();
+  let loginList = indep.filter(n => res0[n] && res0[n].delay > 0)
+    .sort((a, b) => res0[a].delay - res0[b].delay).slice(0, 4);
   if (loginList.length < 2) loginList = (indep.length ? indep : sel).slice(0, 4);
   if (!loginList.length) loginList = sel.slice(0, 1);
   const hc = ['url: "' + TEST_URL + '"', 'interval: 60', 'timeout: 3000', 'lazy: false'];
@@ -934,7 +985,7 @@ function api(method, p, body, cb, timeoutMs) {
 }
 
 function checkConfig(file, cb) {
-  execFile(EXE, ['-t', '-d', DIR, '-f', file], { timeout: 20000 }, (err, so, se) => { if (err) console.log('config test: ' + String(se || so).slice(0, 500)); cb(!!err); });
+  execFile(EXE, ['-t', '-d', DIR, '-f', file], { timeout: 20000 }, (err, so, se) => { if (err) log('config test failed: ' + String(se || so).slice(0, 500)); cb(!!err); });
 }
 
 const applyQueue = [];
@@ -1044,9 +1095,11 @@ function quickProbe(cb) {
 function healCandidates() {
   const st = readState();
   const order = st.selected.filter(n => INDEPENDENT[n]).concat(st.selected.filter(n => !INDEPENDENT[n]).slice(0, 2));
-  ['HY2-TOKYO', 'XC-JP-AI', 'XC-SG-AI', 'XC-KR-AI'].forEach(n => {
-    if (order.indexOf(n) < 0 && validName(n)) order.push(n);
-  });
+  // 池子里的都试过还不行，再把池子外、测过延迟的独立入口当备胎。
+  // （原来这里写死了作者自己机场的节点名，对订阅节点永远无效。）
+  const res = readRes();
+  allNames().filter(n => INDEPENDENT[n] && order.indexOf(n) < 0 && res[n] && res[n].delay > 0)
+    .sort((a, b) => res[a].delay - res[b].delay).slice(0, 4).forEach(n => order.push(n));
   return order.filter(validName).slice(0, 6);
 }
 
@@ -1054,6 +1107,7 @@ function heal(cb) {
   const steps = [];
   let orig = '';
   try { orig = readState().head[G_MAIN] || ''; } catch (x) {}
+  if (!validName(orig)) { try { orig = readState().selected[0] || ''; } catch (x) {} }
   const done = (ok, extra) => {
     log('heal ' + (ok ? 'ok' : 'failed') + ' :: ' + steps.join(' | '));
     cb(Object.assign({ ok: ok, steps: steps }, extra || {}));
@@ -1100,18 +1154,16 @@ function probe(cb) {
   api('GET', '/version', null, (e, code) => {
     if (e || code !== 200) { log('probe control api failed code=' + code + (e ? ' err=' + e.message : '')); return cb(false); }
     // 2) 真流量要能通（两次机会）；全挂了就回滚，别留一份能启动但没网的配置
+    //    必须用 quickProbe：TEST_URL(gstatic) 被分流规则指到「登录出口」，主出口坏掉时它照样通
     let attempt = 0;
     const tryTraffic = () => {
       attempt++;
-      execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '10',
-        '-x', 'http://127.0.0.1:' + MIXED_PORT, TEST_URL], { timeout: 14000 },
-        (err, stdout) => {
-          const c2 = String(stdout || '').trim();
-          if (!err && c2 === '204') return cb(true);
-          log('traffic probe attempt ' + attempt + ' code=' + c2 + (err ? ' err=' + err.message : ''));
-          if (attempt < 2) { setTimeout(tryTraffic, 1500); return; }
-          cb(false);
-        });
+      quickProbe(ok => {
+        if (ok) return cb(true);
+        log('traffic probe attempt ' + attempt + ' failed');
+        if (attempt < 2) { setTimeout(tryTraffic, 1500); return; }
+        cb(false);
+      });
     };
     tryTraffic();
   });
@@ -1121,7 +1173,8 @@ function selNamesFor(g) {
   const st = readState();
   if (g === G_MAIN) return st.selected.slice();
   const live = st.selected.filter(n => INDEPENDENT[n]);
-  return (live.length ? live : allNames().filter(n => INDEPENDENT[n])).slice(0, 4);
+  const indep = allNames().filter(n => INDEPENDENT[n]);
+  return (live.length ? live : (indep.length ? indep : st.selected)).slice(0, 4);
 }
 
 function testDelay(name, cb, timeoutMs) {
@@ -1301,12 +1354,25 @@ function fillTick(ep) {
   });
 }
 
+// 国家/地区代码必须按整词匹配：子串匹配会把 Australia / Austria / Russia 判成美国，
+// 也会让节点名里随机十六进制串（如 S-ca1f...）碰巧命中 'ca'。
+function codeHit(s, code) {
+  let i = s.indexOf(code);
+  while (i >= 0) {
+    const a = i === 0 || !/[a-z0-9]/.test(s[i - 1]);
+    const j = i + code.length;
+    const b = j >= s.length || !/[a-z0-9]/.test(s[j]);
+    if (a && b) return true;
+    i = s.indexOf(code, i + 1);
+  }
+  return false;
+}
 function geoScore(n) {
-  const s = (n.name + ' ' + (n.label || '') + ' ' + (n.entry || '')).toLowerCase();
-  if (s.indexOf('jp') >= 0 || s.indexOf('japan') >= 0 || s.indexOf('日本') >= 0 || s.indexOf('hk') >= 0 || s.indexOf('香港') >= 0 || s.indexOf('tokyo') >= 0 || s.indexOf('东京') >= 0) return 1;
-  if (s.indexOf('kr') >= 0 || s.indexOf('korea') >= 0 || s.indexOf('韩国') >= 0 || s.indexOf('tw') >= 0 || s.indexOf('台湾') >= 0) return 0.9;
-  if (s.indexOf('sg') >= 0 || s.indexOf('singapore') >= 0 || s.indexOf('新加坡') >= 0) return 0.8;
-  if (s.indexOf('us') >= 0 || s.indexOf('美国') >= 0 || s.indexOf('ca') >= 0 || s.indexOf('加拿大') >= 0) return 0.4;
+  const s = (n.name + ' ' + (n.label || '')).toLowerCase();
+  if (codeHit(s, 'jp') || codeHit(s, 'hk') || codeHit(s, 'tyo') || /japan|香港|东京|大阪|日本/.test(s)) return 1;
+  if (codeHit(s, 'kr') || codeHit(s, 'tw') || /korea|台湾|台北|韩国|首尔/.test(s)) return 0.9;
+  if (codeHit(s, 'sg') || codeHit(s, 'sin') || /singapore|新加坡/.test(s)) return 0.8;
+  if (codeHit(s, 'us') || codeHit(s, 'usa') || codeHit(s, 'ca') || codeHit(s, 'lax') || /united states|canada|美国|加拿大|洛杉矶|圣何塞|西雅图/.test(s)) return 0.4;
   return 0.6;
 }
 
@@ -1489,15 +1555,20 @@ function guardTick() {
   if (!gen) return;
   guard.lastCheck = Date.now();
   testDelay(cur, r => {
-    if (r.error) { guard.low++; } else { guard.delay = r.delay; guard.low = r.delay > 1200 ? guard.low + 1 : 0; }
+    // 超时/连不上时 testDelay 返回 {delay:-1, kind:'timeout'|'fail'}，并没有 error 字段。
+    // 以前只判 r.error，于是「连不上」会落进 else 分支、把 low 重置为 0，
+    // 直播节点抽风到超时反而永远不切换，只有延迟 >1200ms 才会触发。
+    const bad = !!(r.error || !(r.delay > 0));
+    if (bad) { guard.low++; guard.delay = -1; }
+    else { guard.delay = r.delay; guard.low = r.delay > 1200 ? guard.low + 1 : 0; }
     if (guard.low < 2) { endOp(gen); return; }
     const res = readRes();
-    const better = live.filter(n => n !== cur).map(n => ({ n: n, d: (res[n] && res[n].delay) || 9999 })).sort((a, b) => a.d - b.d)[0];
+    const better = live.filter(n => n !== cur).map(n => ({ n: n, d: (res[n] && res[n].delay > 0) ? res[n].delay : 9999 })).sort((a, b) => a.d - b.d)[0];
     if (!better || better.d > 1500) { guard.low = 0; endOp(gen); return; }
     setGroup(G_STREAM, better.n, (e, code) => {
       guard.low = 0;
       if (e || code !== 204) { endOp(gen); return; }
-      pushEvent('直播节点 ' + cur + ' 连不上/太慢（' + (r.error ? '超时' : r.delay + 'ms') + '），已自动切到 ' + better.n);
+      pushEvent('直播节点 ' + cur + ' 连不上/太慢（' + (bad ? '超时' : r.delay + 'ms') + '），已自动切到 ' + better.n);
       try { const s2 = readState(); const h = Object.assign({}, s2.head); h[G_STREAM] = better.n; saveState(s2.selected, h, s2.mode); } catch (x) {}
       persistHead();
       endOp(gen);
@@ -1600,8 +1671,11 @@ const server = http.createServer((req, res) => {
         const on = !!(b && b.on);
         const st = readState();
         if (!!st.tun === on) return json({ ok: true, tun: on, unchanged: true });
-        // TUN 需要管理员权限创建虚拟网卡；只有开启 TUN 的这一次需要提权（弹 UAC 只提权内核）
-        const needElevate = on && !isAdmin();
+        // TUN 需要管理员权限创建虚拟网卡。开启时内核是提权启动的，
+        // 之后普通权限的 _restart_core.ps1 根本杀不掉它（拒绝访问被 -ErrorAction 吞掉），
+        // 于是关闭 TUN 时旧内核继续带着 TUN 跑、探测又过，接口还会报「已关闭」。
+        // 所以「关 TUN」同样必须提权：只要当前跑着的内核可能是提权的，就走 -Elevated。
+        const needElevate = (on || st.tun) && !isAdmin();
         const gen = beginOp();
         if (!gen) return json({ error: 'busy' }, 409);
         saveState(st.selected, null, null, on);
@@ -1804,7 +1878,10 @@ const server = http.createServer((req, res) => {
           let n = null;
           try { n = parseSubLine(ln); } catch (e) { n = null; }
           if (!n || n.bad || n.unsupported) { bad.push(ln.slice(0, 48)); continue; }
-          if (NODES.some(x => x.type === n.type && x.server === n.server && Number(x.port) === Number(n.port))) { dup++; continue; }
+          // 同一 server:port 上可以并存多个凭据不同的节点（常见于多用户落地），
+          // 只比地址会把第二个误判成重复。
+          const cred = n.pw || n.uuid || '';
+          if (NODES.some(x => x.type === n.type && x.server === n.server && Number(x.port) === Number(n.port) && (x.pw || x.uuid || '') === cred)) { dup++; continue; }
           if (onlyName) n.label = onlyName;
           n.manual = true; n.entry = 'direct'; n.link = ln;
           n.name = 'M-' + crypto.randomBytes(4).toString('hex');
@@ -1813,6 +1890,9 @@ const server = http.createServer((req, res) => {
         if (!added) return json({ error: bad.length ? ('没认出这个链接：' + bad[0]) : '这些节点已经存在了', added: 0, dup: dup, bad: bad.length }, 400);
         try { writeAtomic(NODES_FILE, JSON.stringify(NODES, null, 2)); } catch (e) { log('nodes write failed: ' + e.message); return json({ error: '保存节点失败' }, 500); }
         log('nodes add: ' + added + ' dup=' + dup + ' bad=' + bad.length);
+        // 新节点还没进运行中的配置，不重载的话对它的「测延迟/测速」一律 404。
+        const st = readState();
+        if (st.selected.length) applyConfig(st.selected, r => { if (!r.ok) log('nodes add reapply failed: ' + r.error); });
         json({ ok: true, added: added, dup: dup, bad: bad.length });
       });
     }
@@ -1827,7 +1907,15 @@ const server = http.createServer((req, res) => {
         delete INDEPENDENT[nm];
         try { writeAtomic(NODES_FILE, JSON.stringify(NODES, null, 2)); } catch (e) { return json({ error: '保存失败' }, 500); }
         const all = readRes(); if (all[nm]) { delete all[nm]; saveRes(all); }
+        // 删掉的节点要从池子和各组 head 里摘掉，否则配置里仍引用它、界面还显示它已勾选。
+        const st = readState();
+        const sel = st.selected.filter(x => x !== nm);
+        const head = Object.assign({}, st.head);
+        Object.keys(head).forEach(g => { if (head[g] === nm) delete head[g]; });
+        const wasInPool = sel.length !== st.selected.length;
+        if (wasInPool || Object.keys(head).length !== Object.keys(st.head).length) saveState(sel, head, st.mode, st.tun, st.allowLan);
         log('node removed: ' + nm);
+        if (wasInPool && sel.length) applyConfig(sel, r => { if (!r.ok) log('nodes remove reapply failed: ' + r.error); });
         json({ ok: true });
       });
     }

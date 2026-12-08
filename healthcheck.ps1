@@ -63,6 +63,20 @@ function WantSave($v) { Set-Content -Path $want -Value $v -Encoding ASCII }
 function KillCores {
   Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
+function CoresLeft { return @(Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '*') }) }
+function IsAdmin {
+  try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+# TUN 开着时内核是提权进程，普通权限杀不掉（拒绝访问被 -ErrorAction 吞掉）。
+# 没杀干净就整体提权重跑一遍，否则后面的「重启内核」全是空转，还会误报修复成功。
+# 返回 -1 = 提权本身失败（UAC 被拒）；0 = 子进程修好了；其它 = 子进程的退出码（fix.log 已由它写好）。
+function RelaunchElevated {
+  try {
+    $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $MyInvocation.MyCommand.Path + '" -Fix')
+    if ($child) { $child.WaitForExit(180000) | Out-Null; return $child.ExitCode }
+  } catch { W ('relaunch elevated failed: ' + $_.Exception.Message) }
+  return -1
+}
 function Guards { return @(Get-CimInstance Win32_Process -Filter ("Name='wscript.exe'") | Where-Object { $_.CommandLine -like '*StartMihomo.vbs*' }) }
 function StartGuard {
   if ((Guards).Count -eq 0) {
@@ -113,6 +127,19 @@ if ($Fix) {
   F ('修复前：内核 ' + $before + ' 个 / 面板 ' + [int](PanelOk) + ' / 托盘 ' + [int](TrayUp) + ' / 代理 ' + [int](ProxyOk))
   KillCores
   Start-Sleep -Seconds 1
+  if ((CoresLeft).Count -gt 0 -and -not (IsAdmin)) {
+    W 'fix: old core survived (elevated) -> relaunch elevated'
+    $code = RelaunchElevated
+    if ($code -eq 0) { exit 0 }
+    if ($code -lt 0) {
+      Set-Content -Path $fixLog -Value '' -Encoding UTF8
+      F '没能获得管理员权限来重启内核（可能取消了 UAC 弹窗）。开着 TUN 时必须提权才能重启内核。'
+      ProxyOff
+      exit 2
+    }
+    # 子进程已经跑完并把结果写进 fix.log 了，直接沿用，别再往下空转一遍
+    exit $code
+  }
   if (-not (CheckConfig)) { F '配置文件校验不通过，且没有可用备份（会尝试继续启动）' }
   TunOn
   StartGuard | Out-Null
