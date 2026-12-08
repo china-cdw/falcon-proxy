@@ -216,7 +216,8 @@ class TrayCtx : ApplicationContext
         menu.Items.Add(Item("查看日志", delegate { OpenUrl(Path.Combine(FDir.Panel, "server.log")); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("重启后台（修好卡住/没网）", RestartPanel));
-        menu.Items.Add(Item("修复代理（一键全修）", delegate { RunSilent(Path.Combine(FDir.Root, "fix_proxy.bat")); }));
+        menu.Items.Add(Item("修复代理（一键全修）", delegate { RunHealth("-Fix", "修复代理"); }));
+        menu.Items.Add(Item("一键恢复上网（关代理直连）", delegate { RunHealth("-Rescue", "恢复上网"); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("退出界面（代理继续运行）", Quit));
         menu.Items.Add(Item("完全退出（关闭代理并结束所有进程）", QuitAll));
@@ -392,6 +393,59 @@ class TrayCtx : ApplicationContext
     {
         try { ni.ShowBalloonTip(3500, title, text, ToolTipIcon.Info); }
         catch (Exception) { }
+    }
+
+    // 一键修复 / 一键恢复：调 healthcheck.ps1，跑完把最后一行结果用气泡告诉用户
+    void RunHealth(string arg, string title)
+    {
+        string ps = Path.Combine(FDir.Root, "healthcheck.ps1");
+        if (!File.Exists(ps)) { Balloon(title, "找不到自愈脚本 healthcheck.ps1"); return; }
+        Balloon(title, arg == "-Fix" ? "正在检查内核、面板和系统代理，最多等 40 秒…" : "正在关闭系统代理和 TUN，马上就能直连上网…");
+        Process proc = null;
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + ps + "\" " + arg);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            proc = Process.Start(psi);
+        }
+        catch (Exception ex) { Balloon(title, "执行失败：" + ex.Message); return; }
+        Process p2 = proc;
+        System.Windows.Forms.Timer wt = new System.Windows.Forms.Timer();
+        int ticks = 0;
+        wt.Interval = 1000;
+        wt.Tick += delegate
+        {
+            ticks++;
+            bool done = p2 == null || p2.HasExited || ticks > 180;
+            if (!done) { return; }
+            wt.Stop();
+            wt.Dispose();
+            string line = LastFixLine();
+            Balloon(title, line == "" ? "已执行完成" : line);
+        };
+        wt.Start();
+    }
+
+    static string LastFixLine()
+    {
+        try
+        {
+            string f = Path.Combine(FDir.Root, "logs", "fix.log");
+            if (!File.Exists(f)) { return ""; }
+            string[] all = File.ReadAllLines(f);
+            for (int i = all.Length - 1; i >= 0; i--)
+            {
+                string s = (all[i] == null ? "" : all[i].Trim());
+                if (s.Length < 10) { continue; }
+                int sp = s.IndexOf(' ');
+                if (sp > 0 && sp < 25) { s = s.Substring(sp + 1); }
+                return s;
+            }
+        }
+        catch (Exception) { }
+        return "";
     }
 
     string NodeText(string nm)
