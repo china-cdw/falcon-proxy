@@ -32,5 +32,6 @@ panel/secret.txt
 .relnotes*.txt
 .commitmsg*.txt
 panel/_bt/
+panel/_icon/falcon.ico
 
 .zipcheck.py
