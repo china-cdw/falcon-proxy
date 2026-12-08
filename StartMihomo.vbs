@@ -56,12 +56,19 @@ Do
 Loop
 
 Function PortBusy()
-  Dim e, out
+  Dim e, out, lines, i, ln
   PortBusy = False
   On Error Resume Next
   Set e = sh.Exec("cmd /c netstat -ano -p tcp")
   out = e.StdOut.ReadAll
-  If InStr(out, ":10820 ") > 0 Then PortBusy = True
+  ' 只看 LISTENING：TIME_WAIT 里也会出现 ":10820 "，那是断开的旧连接，不代表端口被占
+  If Len(out) > 0 Then
+    lines = Split(out, vbCrLf)
+    For i = 0 To UBound(lines)
+      ln = lines(i)
+      If InStr(ln, ":10820 ") > 0 And InStr(UCase(ln), "LISTENING") > 0 Then PortBusy = True
+    Next
+  End If
   On Error Goto 0
 End Function
 
