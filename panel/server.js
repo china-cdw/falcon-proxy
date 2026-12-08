@@ -248,15 +248,23 @@ function safeSubUrl(raw) {
 }
 // DNS 解析后逐条校验：防域名指向内网 + DNS rebinding。用 --connect-to 固定已校验 IP。
 function resolveSafe(u, cb) {
-  if (isPrivateIP(u.hostname.replace(/^\[|\]$/g, ''))) return cb({ bad: true, reason: 'private' });
+  // 入参可能是 URL 对象，也可能是 safeSubUrl() 的结果 { ok, url, host }
+  let host = '', port = '', proto = 'https:';
+  try {
+    if (u && typeof u.hostname === 'string') { host = u.hostname; port = u.port; proto = u.protocol; }
+    else { const p = new URL(String((u && (u.url || u.host)) || '')); host = p.hostname; port = p.port; proto = p.protocol; }
+  } catch (e) { return cb({ bad: true, reason: 'dns' }); }
+  host = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return cb({ bad: true, reason: 'dns' });
+  if (isPrivateIP(host)) return cb({ bad: true, reason: 'private' });
   const dns = require('dns');
-  dns.lookup(u.hostname, { all: true }, (err, addrs) => {
+  dns.lookup(host, { all: true }, (err, addrs) => {
     if (err || !addrs || !addrs.length) return cb({ bad: true, reason: 'dns' });
     for (const a of addrs) if (isPrivateIP(a.address)) return cb({ bad: true, reason: 'private' });
     const ip = addrs[0].address;
     // 端口必须用 URL 实际端口，否则非标端口（如 :8080）会让 --connect-to 匹配失效
-    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-    cb({ ok: true, ip: ip, connectTo: u.hostname + ':' + port + ':' + ip + ':' + port });
+    const pt = port || (proto === 'https:' ? '443' : '80');
+    cb({ ok: true, ip: ip, connectTo: host + ':' + pt + ':' + ip + ':' + pt });
   });
 }
 function subDecode(text) {
@@ -691,12 +699,17 @@ function refreshSubs(opts, cb) {
   const next = () => {
     if (i >= items.length) return finish();
     const it = items[i++];
-    fetchSubNodes(it.url, r2 => {
+    let done = false;
+    const onR = r2 => {
+      if (done) return;
+      done = true;
       it.lastTry = Date.now();
       if (r2 && r2.nodes) { it.lastErr = ''; } else { it.lastErr = safeErr((r2 && (r2.err || r2.error)) || '下载失败'); }
       out.push({ it: it, r: r2 });
       next();
-    });
+    };
+    // 单个订阅出错只影响这一条，不能把整个面板带崩
+    try { fetchSubNodes(it.url, onR); } catch (e) { onR({ err: '下载异常：' + safeErr(e) }); }
   };
   next();
 }
@@ -1516,7 +1529,12 @@ function subsTick() {
   if (!due.length) return;
   const gen = beginOp(); if (!gen) return;
   log('subs auto update ' + due.length + ' of ' + sub.items.length);
-  refreshSubs({}, r => { endOp(gen); if (!r || !r.ok) log('subs auto update failed: ' + ((r && r.error) || '')); });
+  try {
+    refreshSubs({}, r => { endOp(gen); if (!r || !r.ok) log('subs auto update failed: ' + ((r && r.error) || '')); });
+  } catch (e) {
+    endOp(gen);
+    log('subs auto update error: ' + (e && e.message || e));
+  }
 }
 setTimeout(subsTick, 180000);
 setInterval(subsTick, 60000);

@@ -355,8 +355,7 @@ static class Ico
             {
                 Good = new Icon(f, 32, 32);
                 Tray = new Icon(f, 16, 16);
-                Dbg("ico ok " + f + " " + Tray.Width + "x" + Tray.Height);
-
+                
             }
             else Dbg("ico missing " + f);
         }
