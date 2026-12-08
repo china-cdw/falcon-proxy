@@ -30,7 +30,9 @@ const SECRETF = path.join(PANEL, 'secret.txt');
 const EXE = path.join(DIR, 'mihomo-windows-amd64.exe');
 const SPEED_URL = 'https://hnd-jp-ping.vultr.com/vultr.com.100MB.bin';
 const TEST_URL = 'https://www.gstatic.com/generate_204';
-const HEAL_URL = 'https://api.ipify.org';
+// 健康探测只认 200/204：原来用 https://api.ipify.org，国内直连/部分线路会超时返回 000，
+// 于是 /api/net 恒定 false —— 界面永远显示「连不上外网」，还会误触发重启内核。
+const HEAL_URLS = ['https://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204', 'http://www.gstatic.com/generate_204'];
 const G_STREAM = '流媒体', G_MAIN = '主出口', G_POOL = '并发池', G_LOGIN = '登录出口', G_LOGINPOOL = '登录池', G_TEST = '测速出口', G_OUT = '出口';
 
 function log(s) {
@@ -1026,11 +1028,17 @@ function rollbackJob(job, why, done) {
 // ---- 一键自救：通就不动；不通依次「重启核心 → 逐个换出口」----
 function quickProbe(cb) {
   // 走 MATCH -> 主出口，和用户实际流量同一条线；gstatic 走的是登录出口，测不准
-  execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
-    '-x', 'http://127.0.0.1:' + MIXED_PORT, HEAL_URL], { timeout: 12000 }, (err, stdout) => {
-    const c = String(stdout || '').trim();
-    cb(!err && (c === '200' || c === '204'));
-  });
+  // 多个探测地址依次试，任意一个 200/204 就算通（单点被墙/抽风不再误判成断网）
+  const tryAt = i => {
+    if (i >= HEAL_URLS.length) return cb(false);
+    execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
+      '-x', 'http://127.0.0.1:' + MIXED_PORT, HEAL_URLS[i]], { timeout: 12000 }, (err, stdout) => {
+      const c = String(stdout || '').trim();
+      if (!err && (c === '200' || c === '204')) return cb(true);
+      tryAt(i + 1);
+    });
+  };
+  tryAt(0);
 }
 
 function healCandidates() {

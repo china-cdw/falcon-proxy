@@ -438,6 +438,60 @@ static class Ico
     }
 }
 
+// 深色界面下的勾选框：系统 Flat 样式在深底上会画成一块白方块，白色勾子落在白底上完全看不见，
+// 用户会以为「点不动、打不了勾」。这里整个自己画：未勾＝深色底＋细描边，已勾＝主色实底＋白色勾。
+class FlatCheckBox : CheckBox
+{
+    public FlatCheckBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        ForeColor = P.Text;
+        Cursor = Cursors.Hand;
+        Height = 26;
+        // 自绘控件：状态一变必须自己重画，否则勾会停在旧样子
+        CheckedChanged += delegate { Invalidate(); };
+        EnabledChanged += delegate { Invalidate(); };
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        Invalidate();
+    }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Color bg = Parent != null ? Parent.BackColor : P.Card;
+        using (SolidBrush b = new SolidBrush(bg)) { g.FillRectangle(b, ClientRectangle); }
+        int bs = 16;
+        int by = (ClientSize.Height - bs) / 2;
+        Rectangle box = new Rectangle(1, by, bs, bs);
+        using (SolidBrush b = new SolidBrush(Checked ? P.Accent : P.Card2)) { g.FillRectangle(b, box); }
+        using (Pen p = new Pen(Checked ? P.Accent : P.Mix(P.Line, Color.White, 0.4))) { g.DrawRectangle(p, box.X, box.Y, bs - 1, bs - 1); }
+        if (Checked)
+        {
+            using (Pen p = new Pen(Color.White, 2f))
+            {
+                p.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                g.DrawLines(p, new Point[] { new Point(box.X + 4, box.Y + 8), new Point(box.X + 7, box.Y + 11), new Point(box.X + 12, box.Y + 5) });
+            }
+        }
+        Rectangle tr = new Rectangle(box.Right + 8, 0, Math.Max(0, ClientSize.Width - box.Right - 8), ClientSize.Height);
+        TextRenderer.DrawText(g, Text, Font, tr, ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        if (Focused && ShowFocusCues)
+        {
+            int tw = Math.Min(tr.Width, TextRenderer.MeasureText(Text, Font).Width);
+            ControlPaint.DrawFocusRectangle(g, new Rectangle(tr.X - 1, 4, tw + 2, ClientSize.Height - 8), ForeColor, bg);
+        }
+    }
+}
+
 static class U
 {
     [DllImport("dwmapi.dll")]
@@ -1040,6 +1094,7 @@ class MainForm : Form
             }
             searchDeb.Stop(); searchDeb.Start();
         };
+        tbSearch.BackColor = P.Card2;
         pbSearch = U.Box(tbSearch, P.Line, P.Card2, 0, 80, 230, 26);
         pageNd.Controls.Add(pbSearch);
 
@@ -1186,36 +1241,33 @@ class MainForm : Form
         pageSt.Controls.Add(c1);
         Label h1 = U.Lbl("系统代理", 11f, P.Text, 18, 12, 200, true);
         c1.Controls.Add(h1);
-        ckProxy = new CheckBox();
+        ckProxy = new FlatCheckBox();
         ckProxy.Text = "让 Windows 的浏览器 / 软件走这个代理";
         ckProxy.Left = 18; ckProxy.Top = 44; ckProxy.Width = 470; ckProxy.Height = 26;
         ckProxy.ForeColor = P.Text; ckProxy.BackColor = P.Card; ckProxy.Font = P.F(P.Body);
-        U.DarkToggle(ckProxy);
         ckProxy.CheckedChanged += (s, e) => { if (!suppress) { ToggleProxyTo(ckProxy.Checked); } };
         c1.Controls.Add(ckProxy);
-        ckTun = new CheckBox();
+        ckTun = new FlatCheckBox();
         ckTun.Text = "TUN 模式（游戏、不认代理的软件也能走）";
         ckTun.Left = 18; ckTun.Top = 74; ckTun.Width = 470; ckTun.Height = 26;
         ckTun.ForeColor = P.Text; ckTun.BackColor = P.Card; ckTun.Font = P.F(P.Body);
-        U.DarkToggle(ckTun);
         ckTun.CheckedChanged += (s, e) => { if (!suppress) { ToggleTun(ckTun.Checked); } };
         c1.Controls.Add(ckTun);
         Label h1b = U.Lbl("上面是给浏览器用的系统代理；TUN 是更彻底的一层，连游戏和不认代理的软件也能走。切换会重启内核约 5 秒。", P.Tiny, P.Sub, 18, 106, 480, false);
         h1b.Height = 36; h1b.Tag = "wrap";
         c1.Controls.Add(h1b);
-        ckLan = new CheckBox();
+        ckLan = new FlatCheckBox();
         ckLan.Text = "允许手机 / 平板连电脑的代理（同一个 Wi-Fi）";
         ckLan.Left = 18; ckLan.Top = 146; ckLan.Width = 470; ckLan.Height = 26;
         ckLan.ForeColor = P.Text; ckLan.BackColor = P.Card; ckLan.Font = P.F(P.Body);
-        U.DarkToggle(ckLan);
         ckLan.CheckedChanged += (s, e) => { if (!suppress && !lanEditing) { ToggleLan(ckLan.Checked); } };
         c1.Controls.Add(ckLan);
         // 局域网信息较长（含用户名密码），拆两行显示且开自动省略，避免被裁掉
-        lLanAddr = U.Lbl("", P.Tiny, P.Sub, 18, 176, 430, false);
+        lLanAddr = U.Lbl("", P.Tiny, P.Sub, 18, 176, 332, false);
         lLanAddr.Height = 20; lLanAddr.AutoEllipsis = true;
         c1.Controls.Add(lLanAddr);
         Button bCopyLan = U.Btn("复制地址", 88, 28, P.Card2, P.Text);
-        bCopyLan.Left = 360; bCopyLan.Top = 172;
+        bCopyLan.Left = 356; bCopyLan.Top = 172;
         U.Outline(bCopyLan);
         bCopyLan.Click += (s, e) => CopyLanAddr();
         c1.Controls.Add(bCopyLan);
@@ -1329,25 +1381,25 @@ class MainForm : Form
         lSubsSt.Height = 34; lSubsSt.Tag = "wrap";
         s1.Controls.Add(lSubsSt);
 
-        Panel s2 = U.Card(0, 284, 520, 252); s2.Tag = "s2";
+        Panel s2 = U.Card(0, 284, 520, 264); s2.Tag = "s2";
         pageSr.Controls.Add(s2);
         Label h2 = U.Lbl("自定义分流规则（一行一条）", 11f, P.Text, 18, 12, 300, true);
         s2.Controls.Add(h2);
         Label h2b = U.Lbl("类型,值,出口。例：DOMAIN-SUFFIX,example.com,主出口；类型可用 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / GEOIP / PROCESS-NAME / PROCESS-PATH / DST-PORT。出口写：主出口、流媒体、并发池、登录出口、出口、DIRECT、REJECT。", 8.4f, P.Sub, 18, 34, 480, false);
-        h2b.Height = 44; h2b.Tag = "wrap";
+        h2b.Height = 72; h2b.Tag = "wrap";
         s2.Controls.Add(h2b);
         tbRules = new RichTextBox();
         tbRules.ScrollBars = RichTextBoxScrollBars.Vertical;
         tbRules.ForeColor = P.Text; tbRules.BorderStyle = BorderStyle.None;
         tbRules.Font = P.F(9f); tbRules.WordWrap = false; tbRules.DetectUrls = false;
-        pbRules = U.Box(tbRules, P.Line, P.Input, 18, 84, 480, 96);
+        pbRules = U.Box(tbRules, P.Line, P.Input, 18, 112, 480, 86);
         s2.Controls.Add(pbRules);
         bRulesSave = U.Btn("保存规则并生效", 130, 32, P.Accent, Color.White);
-        bRulesSave.Left = 18; bRulesSave.Top = 190;
+        bRulesSave.Left = 18; bRulesSave.Top = 208;
         bRulesSave.Click += (s, e) => SaveRules();
         s2.Controls.Add(bRulesSave);
         opBtns.Add(bRulesSave);
-        lRulesSt = U.Lbl("", P.Tiny, P.Sub, 160, 197, 340, false);
+        lRulesSt = U.Lbl("", P.Tiny, P.Sub, 160, 215, 340, false);
         s2.Controls.Add(lRulesSt);
 
         Label foot = U.Lbl("订阅会自动更新；规则改完立即生效，不用重启。", P.Tiny, P.Sub, 0, 548, 620, false);
@@ -2169,7 +2221,8 @@ class MainForm : Form
     {
         if (lv == null || lv.Columns.Count < 5) { return; }
         // 预留 26：右侧可能出现的竖向滚动条会吃掉客户区宽度，留少了就会挤出横向滚动条
-        int w = lv.ClientSize.Width - (90 + 110 + 96 + 74) - 60;
+        // 让第一列吃掉所有剩余宽度：多留的空白会被系统表头画成一块白底
+        int w = lv.ClientSize.Width - 1 - (90 + 110 + 96 + 74);
         if (w < 240) { w = 240; }
         if (lv.Columns[0].Width != w) { lv.Columns[0].Width = w; }
     }
@@ -2338,7 +2391,7 @@ class MainForm : Form
         {
             t = "✅ 正常" + (where == "" ? "" : " · " + where);
             if (rateText != "") { t += " · " + rateText; }
-            t += "（点此复制出口 IP）";
+            t += "（点此复制 IP）";
         }
         lSub.Text = t;
         lSub.ForeColor = netBad ? P.Err : P.Sub;
@@ -2375,6 +2428,15 @@ class MainForm : Form
         foreach (Button b in opBtns) { if (b != null) { b.Enabled = on; } }
     }
 
+    void TintButton(Button b, Color bg, Color fg)
+    {
+        b.BackColor = bg;
+        b.ForeColor = fg;
+        b.FlatAppearance.MouseOverBackColor = P.Mix(bg, Color.White, 0.10);
+        b.FlatAppearance.MouseDownBackColor = P.Mix(bg, Color.Black, 0.14);
+        b.Invalidate();
+    }
+
     void SyncProxyBtn()
     {
         if (bProxy == null) { return; }
@@ -2382,8 +2444,7 @@ class MainForm : Form
         {
             bProxy.Text = "一键修好";
             // 危险操作用深红底 + 白字（对比度 6.6:1），不用浅红底（仅 3.5:1）
-            bProxy.BackColor = P.Danger;
-            bProxy.ForeColor = Color.White;
+            TintButton(bProxy, P.Danger, Color.White);
             bProxy.FlatAppearance.BorderSize = 0;
             return;
         }
@@ -2391,8 +2452,9 @@ class MainForm : Form
         bProxy.Text = on ? "关闭代理" : "开启代理";
         // 语义：绿色实底 = 已生效；灰色描边 = 尚未生效。
         // 之前是反的（关闭时亮绿、开启时暗绿），用户会误以为已经在走代理。
-        bProxy.BackColor = on ? P.Ok : P.Card2;
-        bProxy.ForeColor = on ? ColorTranslator.FromHtml("#08130c") : P.Text;
+        // 悬停/按下色是建按钮时按当时的底色算死的，换色后必须一起换，
+        // 否则鼠标停在按钮上会一直是旧的灰色，看起来像没生效
+        TintButton(bProxy, on ? P.Ok : P.Card2, on ? ColorTranslator.FromHtml("#08130c") : P.Text);
         bProxy.FlatAppearance.BorderSize = on ? 0 : 1;
         bProxy.FlatAppearance.BorderColor = P.Line;
     }
