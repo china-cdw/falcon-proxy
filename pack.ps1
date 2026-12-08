@@ -29,7 +29,7 @@ $built = Join-Path $src 'panel\Falcon.exe'
 if (Test-Path $built) { Copy-Item $built (Join-Path $stage 'Falcon.exe') -Force }
 
 # panel 目录：只放运行必需文件，绝不打包用户数据
-$only = @('server.js', 'index.html', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'set_proxy.ps1')
+$only = @('server.js', 'index.html', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'set_proxy.ps1', 'falcon.ico')
 Get-ChildItem (Join-Path $src 'panel') -File | Where-Object { $only -contains $_.Name } | ForEach-Object {
   Copy-Item $_.FullName (Join-Path $stage 'panel') -Force
 }
@@ -37,7 +37,7 @@ Get-ChildItem (Join-Path $src 'panel') -File | Where-Object { $only -contains $_
 if (Test-Path (Join-Path $src 'set_proxy.ps1')) { Copy-Item (Join-Path $src 'set_proxy.ps1') (Join-Path $stage 'panel\set_proxy.ps1') -Force }
 
 Write-Host '4/5 自检关键文件'
-$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\index.html', 'panel\StartPanel.vbs', 'panel\set_proxy.ps1', 'panel\app.manifest')
+$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\index.html', 'panel\StartPanel.vbs', 'panel\set_proxy.ps1', 'panel\app.manifest', 'panel\falcon.ico')
 $missing = @()
 foreach ($f in $must) { if (-not (Test-Path (Join-Path $stage $f))) { $missing += $f } }
 if ($missing.Count) { throw ('打包自检失败，缺少：' + ($missing -join ', ')) }

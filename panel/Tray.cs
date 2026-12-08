@@ -24,6 +24,25 @@ class DarkTable : ProfessionalColorTable
     public override Color SeparatorLight { get { return P.Line; } }
 }
 
+// 托盘右键菜单用浅色主题：白底黑字，任何 Windows 主题下都清楚
+class LightTable : ProfessionalColorTable
+{
+    static readonly Color Paper = Color.FromArgb(255, 252, 252, 253);
+    static readonly Color Hover = Color.FromArgb(255, 232, 238, 246);
+    static readonly Color Border = Color.FromArgb(255, 208, 214, 222);
+    public override Color ToolStripDropDownBackground { get { return Paper; } }
+    public override Color ImageMarginGradientBegin { get { return Paper; } }
+    public override Color ImageMarginGradientMiddle { get { return Paper; } }
+    public override Color ImageMarginGradientEnd { get { return Paper; } }
+    public override Color MenuBorder { get { return Border; } }
+    public override Color MenuItemBorder { get { return Hover; } }
+    public override Color MenuItemSelected { get { return Hover; } }
+    public override Color MenuItemSelectedGradientBegin { get { return Hover; } }
+    public override Color MenuItemSelectedGradientEnd { get { return Hover; } }
+    public override Color SeparatorDark { get { return Border; } }
+    public override Color SeparatorLight { get { return Border; } }
+}
+
 // Explorer 重启（或任务栏重新创建）后会广播 TaskbarCreated，托盘图标必须重新添加，
 // 否则进程还活着但右下角图标消失，用户以为程序没开。
 class TrayHook : NativeWindow
@@ -70,18 +89,32 @@ class TrayCtx : ApplicationContext
         f.Tray = this;
         IntPtr h = f.Handle;
 
+        // 用户明确要求：托盘菜单浅色底 + 黑字
+        try { File.Delete(Path.Combine(FDir.Root, "fully-quit.flag")); } catch (Exception) { }
+        ToolStripManager.Renderer = new ToolStripProfessionalRenderer(new LightTable());
         menu = new ContextMenuStrip();
         menu.Font = P.F(P.Body);
-        menu.BackColor = P.Card;
-        menu.ForeColor = P.Text;
-        menu.Renderer = new ToolStripProfessionalRenderer(new DarkTable());
+        menu.BackColor = Paper;
+        menu.ForeColor = MenuText;
+        menu.Renderer = new ToolStripProfessionalRenderer(new LightTable());
         menu.RenderMode = ToolStripRenderMode.Professional;
+        // 不用 Opening 事件：WinForms 是先按旧内容定位再在 Opening 里重建，
+        // 菜单会按重建前的尺寸摆位置，最后几项容易被任务栏截掉。
         menu.Opening += delegate { BuildMenu(); };
 
         ni = new NotifyIcon();
-        ni.Icon = Ico.Good;
+        ni.Icon = Ico.Tray;
         ni.Text = "游隼 Falcon";
-        ni.ContextMenuStrip = menu;
+        ni.MouseUp += delegate (object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right) { return; }
+            try
+            {
+                BuildMenu();
+                menu.Show(Cursor.Position);
+            }
+            catch (Exception) { }
+        };
         ni.Visible = true;
         ni.DoubleClick += delegate { form.Flash(); };
         hook = new TrayHook(this);
@@ -103,7 +136,7 @@ class TrayCtx : ApplicationContext
     ToolStripMenuItem Item(string text, Action act)
     {
         ToolStripMenuItem it = new ToolStripMenuItem(text);
-        it.ForeColor = P.Text;
+        it.ForeColor = MenuText;
         if (act != null) { it.Click += delegate { act(); }; }
         return it;
     }
@@ -116,20 +149,20 @@ class TrayCtx : ApplicationContext
         // Enabled=false 的项在深色菜单里会被系统画成灰字，几乎不可读；
         // 保持 Enabled=true 但不给点击动作，靠自定义渲染器显示正常色
         head.Font = P.FB(P.Body);
-        head.ForeColor = P.Text;
+        head.ForeColor = MenuText;
         menu.Items.Add(head);
         if (data.Busy)
         {
             ToolStripMenuItem bs = Item("后台正在测速…", null);
             bs.Font = P.F(P.Tiny);
-            bs.ForeColor = P.Warn;
+            bs.ForeColor = MenuWarn;
             menu.Items.Add(bs);
         }
         if (lastError != "")
         {
             ToolStripMenuItem er = Item("后台异常：" + lastError, null);
             er.Enabled = false;
-            er.ForeColor = P.Err;
+            er.ForeColor = MenuErr;
             menu.Items.Add(er);
         }
         menu.Items.Add(new ToolStripSeparator());
@@ -186,6 +219,7 @@ class TrayCtx : ApplicationContext
         menu.Items.Add(Item("修复代理（一键全修）", delegate { RunSilent(Path.Combine(FDir.Root, "fix_proxy.bat")); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("退出界面（代理继续运行）", Quit));
+        menu.Items.Add(Item("完全退出（关闭代理并结束所有进程）", QuitAll));
     }
 
     ToolStripMenuItem ModeItem(string text, string mode)
@@ -248,7 +282,7 @@ class TrayCtx : ApplicationContext
     void OnData()
     {
         // 忙碌（测速/择优中）用黄色图标，让用户不悬停也能看出后台正在干活
-        ni.Icon = data.Busy ? Ico.Warn : (data.ProxyOn ? Ico.Good : Ico.Off);
+        ni.Icon = data.Busy ? Ico.Warn : (data.ProxyOn ? Ico.Tray : Ico.Off);
         string t = "游隼 Falcon\n代理 " + (data.ProxyOn ? "开" : "关") + " · " + ModeName(data.Mode) + "\n主出口 " + (data.MainNow == "" ? "-" : data.MainNow) + (data.Busy ? "\n测试中…" : "");
         ni.Text = Clip(t, 63);
         if (form.Visible) { form.Apply(data); }
@@ -544,9 +578,53 @@ class TrayCtx : ApplicationContext
         try
         {
             ni.Visible = false;
-            ni.Icon = Ico.Good;
+            ni.Icon = Ico.Tray;
             ni.Text = "游隼 Falcon";
             ni.Visible = true;
+        }
+        catch (Exception) { }
+    }
+
+    static readonly Color Paper = Color.FromArgb(255, 252, 252, 253);
+    static readonly Color MenuText = Color.FromArgb(255, 24, 24, 28);
+    static readonly Color MenuWarn = Color.FromArgb(255, 154, 92, 0);
+    static readonly Color MenuErr = Color.FromArgb(255, 190, 45, 40);
+
+    // 完全退出：关系统代理 -> 记标记（阻止自检把程序拉回来）-> 停守护脚本/内核/面板 -> 退出
+    void QuitAll()
+    {
+        DialogResult dr = MessageBox.Show("完全退出会关闭系统代理，并停止内核和后台服务。\r\n以后要重新启动，双击桌面「游隼 Falcon」图标。\r\n\r\n确定完全退出吗？", "游隼 Falcon · 完全退出", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (dr != DialogResult.OK) { return; }
+        try
+        {
+            try { Api.Post("/api/proxy", "{\"on\":false}", 15000); } catch (Exception) { }
+            try { File.WriteAllText(Path.Combine(FDir.Root, "fully-quit.flag"), DateTime.Now.ToString("s") + "\r\n"); } catch (Exception) { }
+            KillByDir("wscript.exe", FDir.Root);
+            KillByDir("cscript.exe", FDir.Root);
+            KillByDir("mihomo-windows-amd64.exe", FDir.Root);
+            KillServer();
+        }
+        catch (Exception) { }
+        try { ni.Visible = false; } catch (Exception) { }
+        try { MessageBox.Show("已完全退出，系统代理已关闭。\r\n双击桌面「游隼 Falcon」图标可以重新启动。", "游隼 Falcon", MessageBoxButtons.OK, MessageBoxIcon.Information); } catch (Exception) { }
+        Quit();
+    }
+
+    // 只杀命令行/可执行路径落在本安装目录里的进程，避免误杀别的同名程序
+    static void KillByDir(string name, string dir)
+    {
+        try
+        {
+            ManagementObjectSearcher q = new ManagementObjectSearcher("select ProcessId,CommandLine,ExecutablePath from Win32_Process where Name='" + name + "'");
+            foreach (ManagementBaseObject raw in q.Get())
+            {
+                string cl = Convert.ToString(raw["CommandLine"]) ?? "";
+                string ep = Convert.ToString(raw["ExecutablePath"]) ?? "";
+                if (cl.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0 || ep.IndexOf(dir, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    try { Process.GetProcessById(Convert.ToInt32(raw["ProcessId"])).Kill(); } catch (Exception) { }
+                }
+            }
         }
         catch (Exception) { }
     }

@@ -1,10 +1,12 @@
-﻿$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
 # 稳健定位安装根目录：本脚本位于根目录；若被放到 panel 子目录则自动上溯一层
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Test-Path (Join-Path $dir 'mihomo-windows-amd64.exe'))) {
   $up = Split-Path -Parent $dir
   if (Test-Path (Join-Path $up 'mihomo-windows-amd64.exe')) { $dir = $up }
 }
+# 用户点了「完全退出」就不再自愈，直到下次手动启动（启动器/托盘会删掉这个标记）
+if (Test-Path (Join-Path $dir 'fully-quit.flag')) { exit 0 }
 $log = Join-Path $dir 'logs\health.log'
 $cfg = Join-Path $dir 'config.yaml'
 $good = $cfg + '.lastgood'

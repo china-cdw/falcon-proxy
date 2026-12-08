@@ -336,16 +336,76 @@ class Ov
 
 static class Ico
 {
+    static void Dbg(string m)
+    {
+        try { System.IO.File.AppendAllText(Path.Combine(FDir.Panel, "desk.log"), DateTime.Now.ToString("HH:mm:ss") + " " + m + "\r\n"); } catch { }
+    }
     public static Icon Good;
+    public static Icon Tray;
     public static Icon Bad;
     public static Icon Off;
     public static Icon Warn;
     public static void Init()
     {
-        Good = Make(ColorTranslator.FromHtml("#2ecc71"));
-        Bad = Make(ColorTranslator.FromHtml("#ef5350"));
-        Off = Make(ColorTranslator.FromHtml("#6b7685"));
-        Warn = Make(ColorTranslator.FromHtml("#e8a33d"));
+        // 有卡通隼图标就优先用它（falcon.ico 随程序一起发布），画不出来再退回手绘剪影
+        try
+        {
+            string f = Path.Combine(FDir.Panel, "falcon.ico");
+            if (File.Exists(f))
+            {
+                Good = new Icon(f, 32, 32);
+                Tray = new Icon(f, 16, 16);
+                Dbg("ico ok " + f + " " + Tray.Width + "x" + Tray.Height);
+
+            }
+            else Dbg("ico missing " + f);
+        }
+        catch (Exception ex) { Dbg("ico fail " + ex.GetType().Name + " " + ex.Message); }
+        if (Good == null) { Good = Make(ColorTranslator.FromHtml("#2ecc71")); }
+        if (Tray == null) { Tray = Make(ColorTranslator.FromHtml("#2ecc71")); }
+        // 状态图标：卡通隼 + 右下角状态点；拿不到卡通图时退回手绘剪影
+        Bad = Dot(ColorTranslator.FromHtml("#ef5350"));
+        Off = Dot(ColorTranslator.FromHtml("#6b7685"));
+        Warn = Dot(ColorTranslator.FromHtml("#e8a33d"));
+    }
+    // 在卡通隼右下角点一枚状态色圆点（离线灰 / 故障红 / 忙橙）
+    static Icon Dot(Color c)
+    {
+        try
+        {
+            string f = Path.Combine(FDir.Panel, "falcon.ico");
+            if (!File.Exists(f)) { return Make(c); }
+            Bitmap src;
+            using (Icon baseIco = new Icon(f, 32, 32)) { src = baseIco.ToBitmap(); }
+            using (Bitmap b = new Bitmap(32, 32))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(src, 0, 0, 32, 32);
+                    using (SolidBrush br = new SolidBrush(c))
+                    {
+                        g.FillEllipse(br, 19, 19, 13, 13);
+                    }
+                    using (Pen p = new Pen(Color.FromArgb(240, 255, 255, 255), 2f))
+                    {
+                        g.DrawEllipse(p, 19, 19, 13, 13);
+                    }
+                }
+                src.Dispose();
+                IntPtr h = b.GetHicon();
+                try
+                {
+                    using (Icon tmp = Icon.FromHandle(h))
+                    {
+                        return (Icon)tmp.Clone();
+                    }
+                }
+                finally { DestroyIcon(h); }
+            }
+        }
+        catch (Exception) { return Make(c); }
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
