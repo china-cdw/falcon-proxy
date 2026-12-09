@@ -714,8 +714,13 @@ class MainForm : Form
     Label lTitle, lSub, lFoot;
     bool healing; bool netBad; int netFail;
     string rateText = "";
-    Panel host, pageOv, pageNd, pageSt, pageSr;
-    Button navOv, navNd, navSt, navSr;
+    Panel host, pageOv, pageNd, pageSt, pageSr, pageCn, pageRu;
+    Button navOv, navNd, navSt, navSr, navCn, navRu;
+    ListView lvConn, lvRule;
+    Label lConnStat, lRuleStat;
+    string curPage = "ov";
+    bool detailBusy;
+    bool showAllRules;
 
     Label cvProxy, cvTun, cvMain, cvLive, cvMode, cvPool, cvBest, cvSub, cvConn;
     Label lDelayInfo;
@@ -799,12 +804,16 @@ class MainForm : Form
         BuildNodes();
         BuildSettings();
         BuildSubsRules();
+        BuildConnPage();
+        BuildRulePage();
         BuildFooter();
 
         navOv.Click += (s, e) => ShowPage("ov");
         navNd.Click += (s, e) => ShowPage("nd");
         navSt.Click += (s, e) => ShowPage("st");
         navSr.Click += (s, e) => ShowPage("sr");
+        navCn.Click += (s, e) => ShowPage("cn");
+        navRu.Click += (s, e) => ShowPage("ru");
         ShowPage("ov");
 
         FormClosing += (s, e) =>
@@ -878,15 +887,17 @@ class MainForm : Form
         side.Paint += (s, e) => { using (Pen pen = new Pen(P.Line)) { e.Graphics.DrawLine(pen, side.Width - 1, 0, side.Width - 1, side.Height); } };
         Controls.Add(side);
 
-        navOv = U.Btn("概览", 136, 44, P.Card, P.Text);
-        navNd = U.Btn("节点", 136, 44, P.Card, P.Text);
-        navSt = U.Btn("设置", 136, 44, P.Card, P.Text);
-        navSr = U.Btn("订阅规则", 136, 44, P.Card, P.Text);
-        Button[] navs = new Button[] { navOv, navNd, navSt, navSr };
-        int y = 20;
+        navOv = U.Btn("概览", 136, 40, P.Card, P.Text);
+        navNd = U.Btn("节点", 136, 40, P.Card, P.Text);
+        navCn = U.Btn("连接", 136, 40, P.Card, P.Text);
+        navRu = U.Btn("规则命中", 136, 40, P.Card, P.Text);
+        navSr = U.Btn("订阅规则", 136, 40, P.Card, P.Text);
+        navSt = U.Btn("设置", 136, 40, P.Card, P.Text);
+        Button[] navs = new Button[] { navOv, navNd, navCn, navRu, navSr, navSt };
+        int y = 14;
         foreach (Button b in navs)
         {
-            b.Left = 16; b.Top = y; y += 52;
+            b.Left = 16; b.Top = y; y += 46;
             b.TextAlign = ContentAlignment.MiddleLeft;
             b.Padding = new Padding(18, 0, 0, 0);
             side.Controls.Add(b);
@@ -1591,6 +1602,207 @@ class MainForm : Form
         return r;
     }
 
+    // ---------- 连接页 / 规则命中页：把 metacubexd 的排障能力搬进桌面窗口 ----------
+    static ListView MakeDetailList()
+    {
+        ListView lv = new ListView();
+        lv.View = View.Details;
+        lv.FullRowSelect = true;
+        lv.HideSelection = false;
+        lv.MultiSelect = false;
+        lv.BackColor = P.Card;
+        lv.ForeColor = P.Text;
+        lv.BorderStyle = BorderStyle.None;
+        lv.Font = P.F(P.Body);
+        lv.ShowItemToolTips = true;
+        lv.Dock = DockStyle.Fill;
+        return lv;
+    }
+
+    void BuildConnPage()
+    {
+        pageCn = new Panel(); pageCn.Dock = DockStyle.Fill; pageCn.BackColor = P.Bg;
+        pageCn.Padding = new Padding(20); pageCn.Visible = false;
+        host.Controls.Add(pageCn);
+
+        pageCn.Controls.Add(U.Lbl("实时连接", P.Section, P.Text, 0, 0, 220, true));
+        lConnStat = U.Lbl("正在读取…", P.Tiny, P.Sub, 150, 4, 440, false);
+        pageCn.Controls.Add(lConnStat);
+
+        Button bCloseOne = U.Btn("断开选中", 96, 30, P.Card2, P.Err);
+        U.Outline(bCloseOne);
+        pageCn.Controls.Add(bCloseOne);
+        Button bCloseAll = U.Btn("全部断开", 96, 30, P.Card2, P.Err);
+        U.Outline(bCloseAll);
+        pageCn.Controls.Add(bCloseAll);
+
+        lvConn = MakeDetailList();
+        lvConn.Columns.Add("网站 / 域名", 260);
+        lvConn.Columns.Add("走哪个出口", 110);
+        lvConn.Columns.Add("命中规则", 130);
+        lvConn.Columns.Add("上传", 90);
+        lvConn.Columns.Add("下载", 90);
+        lvConn.Columns.Add("类型", 60);
+        pageCn.Controls.Add(lvConn);
+
+        bCloseOne.Click += delegate { CloseSelectedConn(); };
+        bCloseAll.Click += delegate { KillConns(); };
+        pageCn.Resize += delegate { LayoutDetail(pageCn, lConnStat, bCloseOne, bCloseAll); };
+    }
+
+    void BuildRulePage()
+    {
+        pageRu = new Panel(); pageRu.Dock = DockStyle.Fill; pageRu.BackColor = P.Bg;
+        pageRu.Padding = new Padding(20); pageRu.Visible = false;
+        host.Controls.Add(pageRu);
+
+        pageRu.Controls.Add(U.Lbl("规则命中", P.Section, P.Text, 0, 0, 220, true));
+        lRuleStat = U.Lbl("正在读取…", P.Tiny, P.Sub, 150, 4, 440, false);
+        pageRu.Controls.Add(lRuleStat);
+
+        lvRule = MakeDetailList();
+        lvRule.Columns.Add("规则类型", 130);
+        lvRule.Columns.Add("匹配内容", 260);
+        lvRule.Columns.Add("走哪个出口", 130);
+        lvRule.Columns.Add("命中次数", 90);
+        pageRu.Controls.Add(lvRule);
+
+        FlatCheckBox ckAll = new FlatCheckBox();
+        ckAll.Text = "显示未命中的规则";
+        ckAll.Left = 0; ckAll.Top = 34; ckAll.Width = 180; ckAll.Height = 26;
+        ckAll.ForeColor = P.Text; ckAll.BackColor = P.Card; ckAll.Font = P.F(P.Body);
+        ckAll.Checked = false;
+        ckAll.CheckedChanged += delegate { showAllRules = ckAll.Checked; LoadRules(); };
+        pageRu.Controls.Add(ckAll);
+
+        pageRu.Resize += delegate { LayoutDetail(pageRu, lRuleStat, null, null); };
+    }
+
+    // 列表占满页面下半部分，标题/操作行固定在上方
+    void LayoutDetail(Panel page, Label stat, Button b1, Button b2)
+    {
+        int top = b1 == null ? 66 : 40;
+        int w = page.ClientSize.Width;
+        int h = page.ClientSize.Height;
+        if (w < 100 || h < 100) { return; }
+        if (stat != null) { stat.Width = Math.Max(120, w - 250); }
+        if (b1 != null) { b1.Left = Math.Max(120, w - 216); b1.Top = 2; }
+        if (b2 != null) { b2.Left = Math.Max(224, w - 112); b2.Top = 2; }
+        foreach (Control c in page.Controls)
+        {
+            if (c is ListView)
+            {
+                c.Top = top; c.Left = 0;
+                c.Width = Math.Max(200, w); c.Height = Math.Max(80, h - top);
+            }
+        }
+    }
+
+    void LoadConns()
+    {
+        if (detailBusy) { return; }
+        detailBusy = true;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string err = "";
+            List<object> rows = new List<object>();
+            int total = 0;
+            try
+            {
+                Dictionary<string, object> d = J.Obj(Api.Get("/api/conns"));
+                if (d == null) { err = "读取失败"; }
+                else if (J.S(d, "error") != "") { err = J.S(d, "error"); }
+                else { rows = J.L(d, "conns"); total = J.I(d, "total", 0); }
+            }
+            catch (Exception ex) { err = ex == null ? "读取失败" : ex.Message; }
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    lvConn.Items.Clear();
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        Dictionary<string, object> x = rows[i] as Dictionary<string, object>;
+                        if (x == null) { continue; }
+                        string host = J.S(x, "host");
+                        if (host == "") { host = "（无域名）"; }
+                        string rule = J.S(x, "rule");
+                        string payload = J.S(x, "payload");
+                        if (payload != "") { rule += " · " + payload; }
+                        ListViewItem it = new ListViewItem(host);
+                        it.SubItems.Add(J.S(x, "chain"));
+                        it.SubItems.Add(rule == "" ? "-" : rule);
+                        it.SubItems.Add(FmtBytes(J.I(x, "up", 0)));
+                        it.SubItems.Add(FmtBytes(J.I(x, "down", 0)));
+                        it.SubItems.Add(J.S(x, "type"));
+                        it.Tag = J.S(x, "id");
+                        lvConn.Items.Add(it);
+                    }
+                    lConnStat.Text = err != "" ? err : ("共 " + total + " 条连接，最多显示 300 条 · 每 3 秒刷新");
+                });
+            }
+            catch (Exception) { }
+            detailBusy = false;
+        });
+    }
+
+    void LoadRules()
+    {
+        if (detailBusy) { return; }
+        detailBusy = true;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string err = "";
+            List<object> rows = new List<object>();
+            try
+            {
+                Dictionary<string, object> d = J.Obj(Api.Get("/api/rules-live"));
+                if (d == null) { err = "读取失败"; }
+                else if (J.S(d, "error") != "") { err = J.S(d, "error"); }
+                else { rows = J.L(d, "rules"); }
+            }
+            catch (Exception ex) { err = ex == null ? "读取失败" : ex.Message; }
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    lvRule.Items.Clear();
+                    int shown = 0, hit = 0;
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        Dictionary<string, object> x = rows[i] as Dictionary<string, object>;
+                        if (x == null) { continue; }
+                        int n = J.I(x, "hits", 0);
+                        if (n > 0) { hit++; }
+                        if (n == 0 && !showAllRules) { continue; }
+                        ListViewItem it = new ListViewItem(J.S(x, "type"));
+                        it.SubItems.Add(J.S(x, "payload"));
+                        it.SubItems.Add(J.S(x, "proxy"));
+                        it.SubItems.Add(n.ToString());
+                        lvRule.Items.Add(it);
+                        shown++;
+                    }
+                    lRuleStat.Text = err != "" ? err : ("命中 " + hit + " 条 / 共 " + rows.Count + " 条，显示 " + shown + " 条");
+                });
+            }
+            catch (Exception) { }
+            detailBusy = false;
+        });
+    }
+
+    void CloseSelectedConn()
+    {
+        if (lvConn.SelectedItems.Count == 0) { return; }
+        string id = lvConn.SelectedItems[0].Tag as string;
+        if (string.IsNullOrEmpty(id)) { return; }
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { Api.Post("/api/conns/kill", "{\"id\":\"" + id + "\"}", 10000); }
+            catch (Exception) { }
+            LoadConns();
+        });
+    }
+
     void BuildFooter()
     {
         Panel f = new Panel();
@@ -1604,13 +1816,16 @@ class MainForm : Form
 
     void ShowPage(string which)
     {
+        curPage = which;
         pageOv.Visible = which == "ov";
         pageNd.Visible = which == "nd";
         pageSt.Visible = which == "st";
         pageSr.Visible = which == "sr";
-        Button[] navs = new Button[] { navOv, navNd, navSt, navSr };
-        string[] keys = new string[] { "ov", "nd", "st", "sr" };
-        for (int i = 0; i < 4; i++)
+        pageCn.Visible = which == "cn";
+        pageRu.Visible = which == "ru";
+        Button[] navs = new Button[] { navOv, navNd, navCn, navRu, navSr, navSt };
+        string[] keys = new string[] { "ov", "nd", "cn", "ru", "sr", "st" };
+        for (int i = 0; i < 6; i++)
         {
             bool on = keys[i] == which;
             navs[i].BackColor = on ? P.Card2 : P.Card;
@@ -1620,6 +1835,8 @@ class MainForm : Form
         if (which == "nd" && dirty) { RebuildNodes(); }
         if (which == "st") { SyncSettings(); }
         if (which == "sr") { LoadSubsRules(); }
+        if (which == "cn") { LoadConns(); }
+        if (which == "ru") { LoadRules(); }
     }
 
     public void Apply(Ov o)
@@ -2333,6 +2550,9 @@ class MainForm : Form
 
     void TickInfo()
     {
+        // 连接页 / 规则页可见时自动刷新（各自内部有 detailBusy 防重叠）
+        if (curPage == "cn" && Visible) { LoadConns(); }
+        if (curPage == "ru" && Visible) { LoadRules(); }
         if (infoBusy || !Visible) { return; }
         infoBusy = true;
         ThreadPool.QueueUserWorkItem(delegate

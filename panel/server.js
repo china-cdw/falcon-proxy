@@ -1573,6 +1573,50 @@ function traffic(cb) {
   });
 }
 
+// 桌面软件面板的「连接 / 规则」页只读数据。
+// 只挑人看得懂的字段，不把内核原始 JSON（一堆 IP、端口、时间戳）倒给界面。
+function connList(cb) {
+  api('GET', '/connections', null, (e, c, b) => {
+    if (e) return cb({ error: '内核连接读取失败' });
+    let src = [];
+    try { src = (JSON.parse(b || '{}').connections) || []; } catch (x) { return cb({ error: '连接数据解析失败' }); }
+    const out = [];
+    for (let i = 0; i < src.length && i < 300; i++) {
+      const x = src[i] || {}, m = x.metadata || {};
+      const host = String(m.host || m.sniffHost || m.remoteDestination || m.destinationIP || '');
+      out.push({
+        id: String(x.id || ''),
+        host: host,
+        type: String(m.type || 'TCP').toUpperCase(),
+        chain: Array.isArray(x.chains) && x.chains.length ? x.chains[x.chains.length - 1] : 'DIRECT',
+        rule: String(x.rule || ''),
+        payload: String(x.rulePayload || ''),
+        up: Number(x.upload) || 0,
+        down: Number(x.download) || 0
+      });
+    }
+    cb({ conns: out, total: src.length });
+  });
+}
+function ruleHits(cb) {
+  api('GET', '/rules', null, (e, c, b) => {
+    if (e) return cb({ error: '内核规则读取失败' });
+    let src = [];
+    try { src = (JSON.parse(b || '{}').rules) || []; } catch (x) { return cb({ error: '规则数据解析失败' }); }
+    const out = [];
+    for (let i = 0; i < src.length && i < 300; i++) {
+      const x = src[i] || {}, ex = x.extra || {};
+      out.push({
+        type: String(x.type || ''),
+        payload: String(x.payload || ''),
+        proxy: String(x.proxy || ''),
+        hits: Number(ex.hitCount) || 0
+      });
+    }
+    cb({ rules: out });
+  });
+}
+
 const EVENTS = [];
 function pushEvent(text) {
   EVENTS.push({ ts: Date.now(), text: text });
@@ -1903,6 +1947,8 @@ const server = http.createServer((req, res) => {
       const since = Number(u.searchParams.get('since') || 0) || 0;
       return json({ events: EVENTS.filter(x => x.ts > since) });
     }
+    if (u.pathname === '/api/conns') { return connList(d => json(d)); }
+    if (u.pathname === '/api/rules-live') { return ruleHits(d => json(d)); }
     if (u.pathname === '/api/guard') {
       if (req.method === 'POST') {
         return body(req, (err, b) => {
