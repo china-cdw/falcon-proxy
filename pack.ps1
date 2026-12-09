@@ -28,17 +28,8 @@ foreach ($f in $rootFiles) {
 $built = Join-Path $src 'panel\Falcon.exe'
 if (Test-Path $built) { Copy-Item $built (Join-Path $stage 'Falcon.exe') -Force }
 
-# metacubexd 外部面板静态资源：config 里 external-ui: ui 按内核工作目录解析，
-# 必须整目录放到根目录，缺了它面板就是空白页。
-$uiSrc = Join-Path $src 'ui'
-if (Test-Path (Join-Path $uiSrc 'index.html')) {
-  Copy-Item $uiSrc (Join-Path $stage 'ui') -Recurse -Force
-} else {
-  throw '缺少 ui\index.html，无法打包外部面板资源'
-}
-
 # panel 目录：只放运行必需文件，绝不打包用户数据
-$only = @('server.js', 'index.html', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'falcon.ico')
+$only = @('server.js', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'falcon.ico')
 Get-ChildItem (Join-Path $src 'panel') -File | Where-Object { $only -contains $_.Name } | ForEach-Object {
   Copy-Item $_.FullName (Join-Path $stage 'panel') -Force
 }
@@ -46,7 +37,7 @@ Get-ChildItem (Join-Path $src 'panel') -File | Where-Object { $only -contains $_
 # server.js 跑到旧副本把用户的代理绕过列表永久冲掉。现在 server.js 也统一调根目录那份。
 
 Write-Host '4/5 自检关键文件'
-$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\index.html', 'panel\StartPanel.vbs', 'panel\app.manifest', 'panel\falcon.ico', 'ui\index.html')
+$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\StartPanel.vbs', 'panel\app.manifest', 'panel\falcon.ico')
 $missing = @()
 foreach ($f in $must) { if (-not (Test-Path (Join-Path $stage $f))) { $missing += $f } }
 if ($missing.Count) { throw ('打包自检失败，缺少：' + ($missing -join ', ')) }

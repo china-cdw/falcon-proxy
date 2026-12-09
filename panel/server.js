@@ -956,9 +956,6 @@ function buildConfig(selected, modeOverride) {
     'ipv6: true',
     'external-controller: 127.0.0.1:' + CTL_PORT,
     'secret: "' + SECRET + '"',
-    // metacubexd 外部面板：资源随包放在 ui/ 下，走内核自己的 API 端口提供。
-    // 只绑 127.0.0.1，不写 external-ui-url，避免内核启动时联网下载/更新面板资源。
-    'external-ui: ui',
     'unified-delay: true',
     'tcp-concurrent: true',
     // 域名嗅探：从 HTTP Host / TLS SNI 还原域名，修正 fake-ip 下规则按 IP 匹配导致的分流不准。
@@ -1672,14 +1669,8 @@ const server = http.createServer((req, res) => {
     const mutating = req.method === 'POST' || u.pathname === '/api/test' || u.pathname === '/api/speed';
     if (mutating && !hasToken(req)) return json({ error: 'missing token' }, 403);
 
-    if (u.pathname === '/') {
-      // 令牌只通过 HttpOnly Cookie 下发，页面 JS 读不到，也就不会被扩展/脚本窃取
-      const html = fs.readFileSync(path.join(PANEL, 'index.html'), 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
-        'Set-Cookie': 'falcon=' + TOKEN + '; Path=/; HttpOnly; SameSite=Strict',
-        'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
-      return res.end(html);
-    }
+    // 只提供 API，不再提供网页界面：用户只用桌面软件面板。
+    // 令牌继续走 X-Panel 头鉴权；原 HttpOnly Cookie 只服务于已删除的网页前端。
     if (u.pathname === '/api/overview') {
       return gatherStatus(d => {
         const st = readState(); const res = readRes();

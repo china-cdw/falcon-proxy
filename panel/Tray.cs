@@ -217,9 +217,6 @@ class TrayCtx : ApplicationContext
         menu.Items.Add(Item("测延迟（当前池）", TestAll));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("打开主界面", delegate { form.Flash(); }));
-        menu.Items.Add(Item("打开网页面板", delegate { OpenUrl("http://127.0.0.1:10830/"); }));
-        // metacubexd 高级面板：内核自带，可看实时连接、规则和日志；首次打开要填面板密钥（panel\secret.txt）
-        menu.Items.Add(Item("高级面板（连接 / 规则 / 日志）", delegate { OpenUrl("http://127.0.0.1:10821/ui/"); }));
         menu.Items.Add(Item("查看日志", delegate { OpenUrl(Path.Combine(FDir.Panel, "server.log")); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Item("重启后台（修好卡住/没网）", RestartPanel));

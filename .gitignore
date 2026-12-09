@@ -23,9 +23,6 @@ geosite.dat
 wintun.zip
 *.png
 *.jpg
-# metacubexd 外部面板的图标资源要随包分发，不能被上面的全局规则忽略
-!ui/**/*.png
-!ui/*.png
 panel/token.txt
 panel/secret.txt
 .commitmsg.txt
