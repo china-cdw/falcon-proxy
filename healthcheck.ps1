@@ -138,6 +138,48 @@ function WaitProxy($sec) {
   return $false
 }
 
+# 杀完内核后的兜底：直接看事实，不看「守护进程还在不在」。
+# 守护 wscript 可能早已 WScript.Quit（比如它看到端口被占就退出）或卡死在 Sleep，
+# 进程对象还在、Guards().Count>0，但它再也不会拉内核了。原来 KillCores 之后只调
+# StartGuard()，于是报一句 "watchdog already running" 就完事 —— 内核被杀、没人拉起，
+# 代理全断（2026-12-09 那次自检误判就是这个链）。
+# 判据统一为：10820 是否 LISTENING，或本目录内核进程是否存在。
+function PortListen($port) {
+  $lines = & netstat.exe -ano -p tcp 2>$null
+  foreach ($ln in $lines) {
+    if ($ln -match (':' + $port + '(\s|$)') -and ($ln -match 'LISTENING')) { return $true }
+  }
+  return $false
+}
+function CoreUp {
+  if (PortListen 10820) { return $true }
+  if ((CoresLeft).Count -gt 0) { return $true }
+  return $false
+}
+function WaitCore($sec) {
+  for ($i = 0; $i -lt $sec; $i++) {
+    if (CoreUp) { return $true }
+    Start-Sleep -Seconds 1
+  }
+  return $false
+}
+function ForceGuard {
+  # 清掉僵死守护再起新的：StartMihomo.vbs 会无条件拉起内核并持续守护
+  Guards | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+  Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + [IO.Path]::Combine($dir, 'StartMihomo.vbs') + '"') -WindowStyle Hidden
+}
+function EnsureCore {
+  # 先给现有守护一个窗口（正常情况下几秒内内核就回来了，几乎零额外耗时）；
+  # 没回来才判定守护失效，强制重启守护再等一次。
+  if (WaitCore 12) { return $true }
+  W 'core did not return in 12s -> force restart watchdog'
+  ForceGuard
+  if (WaitCore 20) { W 'core back after forced watchdog'; return $true }
+  W 'core still down after forced watchdog'
+  return $false
+}
+
 # 用户点了「完全退出」，托盘会在安装目录留下这个标记；自检自愈就别再把程序拉回来，
 # 否则「完全退出」最多 5 分钟就被推翻（托盘、内核、系统代理全部复活）。
 # -Fix / -Rescue 是用户自己点的按钮，照常执行；-Fix 修好后顺手把标记清掉。
@@ -184,6 +226,8 @@ if ($Fix) {
   TunOn
   StartGuard | Out-Null
   if (-not (PanelOk)) { StartPanel; Start-Sleep -Seconds 4 }
+  # 杀完内核后主动确认它真回来了：守护僵死时 StartGuard 会因 Count>0 跳过，内核没人拉
+  EnsureCore | Out-Null
   if (-not (TrayUp)) { StartTray; Start-Sleep -Seconds 3 }
   if (WaitProxy 40) {
     ProxyOnForce
@@ -258,6 +302,9 @@ if (TunWanted) { TunOn }
 if (-not (CheckConfig)) { W 'config check failed' }
 if (StartGuard) { W 'started watchdog' } else { W ('watchdog already running: ' + (Guards).Count) }
 if (-not (PanelOk)) { StartPanel; Start-Sleep -Seconds 4 }
+# 关键兜底：上面那句 "watchdog already running" 可能是僵死守护（进程在、不再拉内核）。
+# EnsureCore 直接查 10820/内核进程，没回来就清掉僵死守护强制拉起，杜绝「杀完没人拉」。
+EnsureCore | Out-Null
 
 if (WaitProxy 30) {
   if (WantOn) { ProxyOnForce; W 'recovered: proxy 204, system proxy restored' } else { W 'recovered: proxy 204, but you had system proxy off' }
