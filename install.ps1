@@ -73,6 +73,12 @@ try {
     $p = Join-Path $src $f
     if (Test-Path $p) { Copy-Item $p $dst -Force }
   }
+  # metacubexd 外部面板资源：整目录覆盖到安装目录，config 里 external-ui: ui 按工作目录解析。
+  # 旧版没有 ui 目录，这里补上；它是程序文件，不保留用户的旧副本。
+  $uiSrc = Join-Path $src 'ui'
+  if (Test-Path (Join-Path $uiSrc 'index.html')) {
+    Copy-Item $uiSrc (Join-Path $dst 'ui') -Recurse -Force
+  }
   $keep = @('nodes.json', 'state.json', 'subs.json', 'sub.json', 'results.json', 'rules.json', 'guard.json', 'token.txt', 'secret.txt', 'server.log', 'server.log.1', 'desk.log')
   # 升级前清掉过期 PID 文件：留着会让托盘按旧 PID 误杀无关进程
   foreach ($pf in @((Join-Path $panelDst 'server.pid'), (Join-Path $dst 'core.pid'))) { Remove-Item $pf -Force -ErrorAction SilentlyContinue }

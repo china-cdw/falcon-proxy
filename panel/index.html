@@ -109,6 +109,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 <button onclick="checkAll(true)">全选</button><button onclick="checkAll(false)">全不选</button>
 <button id="btnTun" onclick="toggleTun()" title="TUN 模式：游戏和不认系统代理的软件也能走；开启会弹一次管理员授权">TUN：关</button>
 <button class="subtle" onclick="killConns()" id="btnKill" title="断开当前所有连接">全部断开</button>
+<button class="ghost" onclick="window.open('http://127.0.0.1:10821/ui/','_blank')" title="内核自带高级面板：实时连接、规则命中、日志。首次打开需填面板密钥（panel/secret.txt）">高级面板 ↗</button>
 <span id="status" role="status" aria-live="polite">加载中…</span><span id="summary"></span></header>
 <div id="subbar"><span class="lab">订阅</span><input id="suburl" aria-label="订阅地址" placeholder="粘贴机场订阅链接（http/https），留空则用上次保存的"><button class="primary" onclick="saveSub()" id="btnSub">保存并更新节点</button><span id="subst">读取订阅状态…</span><span id="subquota"></span></div>
 <div class="card" id="lancard">

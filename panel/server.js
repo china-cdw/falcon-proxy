@@ -956,8 +956,24 @@ function buildConfig(selected, modeOverride) {
     'ipv6: true',
     'external-controller: 127.0.0.1:' + CTL_PORT,
     'secret: "' + SECRET + '"',
+    // metacubexd 外部面板：资源随包放在 ui/ 下，走内核自己的 API 端口提供。
+    // 只绑 127.0.0.1，不写 external-ui-url，避免内核启动时联网下载/更新面板资源。
+    'external-ui: ui',
     'unified-delay: true',
     'tcp-concurrent: true',
+    // 域名嗅探：从 HTTP Host / TLS SNI 还原域名，修正 fake-ip 下规则按 IP 匹配导致的分流不准。
+    // 不写 override-destination，沿用内核默认 true；skip-domain 排除 SNI 不是域名的设备，
+    // 否则会把它们嗅探成奇怪的域名，反而把规则带偏。
+    'sniffer:',
+    '  enable: true',
+    '  sniff:',
+    '    HTTP:',
+    '      ports: [80, 8080-8880]',
+    '    TLS:',
+    '      ports: [443, 8443]',
+    '  skip-domain:',
+    '    - "Mijia Cloud"',
+    '    - "+.push.apple.com"',
     ...tunLines,
     'profile:',
     '  store-selected: false',
