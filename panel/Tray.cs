@@ -480,7 +480,7 @@ class TrayCtx : ApplicationContext
             StartPanel();
             // 只重启面板，不动内核（内核由 StartMihomo.vbs 守护）；
             // 但要确认内核还在，不在则补拉起，否则"代理不会中断"是假的
-            try { if (!CoreUp()) StartCore(); } catch (Exception) { }
+            try { if (!CoreStillUp(FDir.Root)) StartCore(); } catch (Exception) { }
         });
     }
 
@@ -535,7 +535,7 @@ class TrayCtx : ApplicationContext
         {
             string cmd = "netstat -ano -p TCP";
             string outp = "";
-            using (System.Diagnostics.Process pr = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c " + cmd) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true }))
+            using (System.Diagnostics.Process pr = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(CMD_EXE, "/c " + cmd) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true }))
             {
                 outp = pr.StandardOutput.ReadToEnd();
                 pr.WaitForExit(5000);
@@ -564,7 +564,7 @@ class TrayCtx : ApplicationContext
                 if (!PingPanel()) { StartPanel(); Thread.Sleep(2500); }
                 string cfg = Path.Combine(FDir.Root, "config.yaml");
                 for (int i = 0; i < 12 && !File.Exists(cfg); i++) { Thread.Sleep(1000); }
-                if (!CoreUp()) { StartCore(); }
+                if (!CoreStillUp(FDir.Root)) { StartCore(); }
             }
             catch (Exception) { }
         });
@@ -576,21 +576,26 @@ class TrayCtx : ApplicationContext
         catch (Exception) { return false; }
     }
 
-    static bool CoreUp()
-    {
-        try { return Process.GetProcessesByName("mihomo-windows-amd64").Length > 0; }
-        catch (Exception) { return false; }
-    }
-
     void StartPanel()
     {
         string node = Path.Combine(FDir.Root, "node.exe");
-        if (!File.Exists(node)) { node = "node.exe"; }
+        if (!File.Exists(node)) { return; }
+        // 端口还占着说明面板其实活着（只是刚才那次 Ping 超时）。再起一个会立刻 EADDRINUSE 退出，
+        // 却已经把 server.pid 覆盖成这个死进程的 PID，之后 KillServer 的主路径就永久失效了。
+        try { if (PortInUse(10830)) { return; } } catch (Exception) { }
         ProcessStartInfo psi = new ProcessStartInfo(node, "\"" + Path.Combine(FDir.Panel, "server.js") + "\"");
         psi.WorkingDirectory = FDir.Panel;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
-        try { Process p = Process.Start(psi); if (p != null) { try { File.WriteAllText(Path.Combine(FDir.Panel, "server.pid"), p.Id.ToString()); } catch (Exception) { } } } catch (Exception) { }
+        try
+        {
+            Process p = Process.Start(psi);
+            if (p != null)
+            {
+                try { if (!p.HasExited) { File.WriteAllText(Path.Combine(FDir.Panel, "server.pid"), p.Id.ToString()); } } catch (Exception) { }
+            }
+        }
+        catch (Exception) { }
     }
 
     void StartCore()
@@ -660,7 +665,8 @@ class TrayCtx : ApplicationContext
             // 面板要是已经挂了，/api/proxy 会失败；失败还继续往下走的话，
             // 系统代理会一直指着已经死掉的内核 —— 用户直接断网，而且完全不知道原因。
             // 所以必须确认代理真的关掉了，不行就直接调 set_proxy.ps1。
-            try { Api.Post("/api/proxy", "{\"on\":false}", 15000); proxyOff = true; } catch (Exception) { }
+            // 光「没抛异常」不够：接口可能返回 200 但正文是 {"ok":false}，那样系统代理其实还开着。
+            try { string pr = Api.Post("/api/proxy", "{\"on\":false}", 15000); proxyOff = pr.IndexOf("\"ok\":true") >= 0; } catch (Exception) { }
             if (!proxyOff)
             {
                 try
@@ -671,7 +677,9 @@ class TrayCtx : ApplicationContext
                         ProcessStartInfo psi = new ProcessStartInfo(PS_EXE, "-NoProfile -ExecutionPolicy Bypass -File \"" + sp + "\" -On 0");
                         psi.UseShellExecute = false; psi.CreateNoWindow = true;
                         Process p = Process.Start(psi);
-                        if (p != null) { p.WaitForExit(15000); proxyOff = true; }
+                        // 必须看退出码：set_proxy.ps1 失败时会输出 ERROR 并 exit 1。
+                        // 无条件置 true 会让下面弹「已退出」，而注册表里代理还指着已经死掉的内核 —— 用户直接断网。
+                        if (p != null) { bool done = p.WaitForExit(15000); proxyOff = done && p.ExitCode == 0; }
                     }
                 }
                 catch (Exception) { }

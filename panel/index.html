@@ -66,7 +66,7 @@ footer{position:sticky;bottom:0;background:var(--surface);padding:10px 18px;bord
 #subst.okc{color:var(--ok)}#subst.err{color:var(--err)}
 #subquota{font-size:12px;color:var(--text-mute);display:flex;align-items:center;gap:6px}
 #qbar{width:110px;height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden}
-#qfill{height:100%;background:var(--ok);width:0}
+#qfill{height:100%;background:var(--ok);width:0;display:block}
 #adv{display:flex;gap:14px;padding:10px 18px;background:#12161e;border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:flex-start}
 .advcol{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-dim)}
 #rulestxt{width:430px;max-width:44vw;height:74px;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:var(--radius);padding:6px 8px;font-size:12px;font-family:Consolas,monospace;outline:none}
@@ -109,7 +109,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 <button onclick="checkAll(true)">全选</button><button onclick="checkAll(false)">全不选</button>
 <button id="btnTun" onclick="toggleTun()" title="TUN 模式：游戏和不认系统代理的软件也能走；开启会弹一次管理员授权">TUN：关</button>
 <button class="subtle" onclick="killConns()" id="btnKill" title="断开当前所有连接">全部断开</button>
-<span id="status" role="status" aria-live="polite">加载中…</span></header>
+<span id="status" role="status" aria-live="polite">加载中…</span><span id="summary"></span></header>
 <div id="subbar"><span class="lab">订阅</span><input id="suburl" aria-label="订阅地址" placeholder="粘贴机场订阅链接（http/https），留空则用上次保存的"><button class="primary" onclick="saveSub()" id="btnSub">保存并更新节点</button><span id="subst">读取订阅状态…</span><span id="subquota"></span></div>
 <div class="card" id="lancard">
   <span class="lab">局域网共享</span>
@@ -202,7 +202,9 @@ function render(){
   updStatus()}
 function updStatus(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]}).length;
   var got=ALL.filter(function(n){return (RES[n.name]||{}).mbps!==undefined}).length;
-  document.getElementById("status").textContent="共 "+ALL.length+" 个，已选 "+sel+"，当前生效 "+(POOL||[]).length+"，已测速 "+got;
+  // 计数写进独立的 #summary：#status 留给「测速完成：xxx」这类瞬时提示，
+  // 否则每次 render() 都会把刚写上去的提示立刻覆盖掉，用户永远看不到。
+  document.getElementById("summary").textContent="共 "+ALL.length+" 个，已选 "+sel+"，当前生效 "+(POOL||[]).length+"，已测速 "+got;
   document.getElementById("btnBatch").disabled=sel===0||busy;
   document.getElementById("btnApply").disabled=busy||ALL.length===0;
   document.getElementById("btnAuto").disabled=busy||ALL.length===0;
@@ -223,6 +225,9 @@ document.querySelectorAll("thead th[onclick]").forEach(function(th){th.addEventL
 // 自定义确认框（替代原生 confirm）
 function confirmBox(msg,onOk){
   var d=document.getElementById("dlg");
+  // 弹窗还开着时再调一次只是又挂一个监听：点「确定」会把两个回调一起跑，
+  // 双击「应用」等于发两次 /api/apply，双击「删除」第二次必然 404。
+  if(d.open)return;
   document.getElementById("dlgMsg").textContent=msg;
   var ok=document.getElementById("dlgOk");
   var h=function(){ok.removeEventListener("click",h);d.close();onOk()};
@@ -259,12 +264,13 @@ function subInfoText(info){if(!info)return "";var t=info.total||0,d=(info.downlo
   if(t>0)s="流量 "+gb(d)+" / "+gb(t);
   if(info.expire>0){var dt=new Date(info.expire*1000);s+=(s?" · ":"")+"到期 "+dt.getFullYear()+"-"+(dt.getMonth()+1)+"-"+dt.getDate()}
   return s}
-function showQuota(info){var q=document.getElementById("subquota"),bar=document.getElementById("qfill");
+function showQuota(info){var q=document.getElementById("subquota");
   var t=info&&info.total?info.total:0,used=info?((info.download||0)+(info.upload||0)):0;
   if(!t){q.innerHTML="";return}
   var pct=Math.min(100,used/t*100);
-  bar.style.width=pct.toFixed(1)+"%";
-  bar.style.background=pct>95?"var(--err)":(pct>85?"var(--warn)":"var(--ok)");
+  // 不能再去取 #qfill：它是每次重建出来的，首次调用时文档里根本没有，
+  // bar.style.width 会直接抛 TypeError，把整个 loadSubs 的 then 链带崩，
+  // 结果订阅列表永远停在「读取中…」、删除按钮一个都渲染不出来。
   q.innerHTML=subInfoText(info)+"　<span id=\"qbar\"><span id=\"qfill\" style=\"width:"+pct.toFixed(1)+"%;background:"+(pct>95?"var(--err)":(pct>85?"var(--warn)":"var(--ok)"))+"\"></span></span>";}
 function loadSubs(){var st=document.getElementById("subst"),box=document.getElementById("sublist");
  return get("/api/subs").then(function(d){
@@ -290,8 +296,8 @@ function doSaveSub(u,st){
   busy=true;updStatus();st.className="";st.textContent=u?"正在下载订阅、写配置并热重载（约 10-40 秒）…":"正在更新全部订阅…";
   var req=u?post("/api/subs/add",{url:u}):post("/api/subs/update",{});
   req.then(function(d){busy=false;updStatus();
-    if(u)document.getElementById("suburl").value="";
-    showSubResult(d,st);if(d.ok){selDirty=false;return load().then(loadSubs)}})
+    // 只有成功才清空输入框：地址写错或被墙时直接把链接丢掉，用户得重新去找。
+    showSubResult(d,st);if(d.ok){if(u)document.getElementById("suburl").value="";selDirty=false;return load().then(loadSubs)}})
   .catch(function(e){busy=false;updStatus();st.className="err";st.textContent="请求失败："+errText((e&&e.message)||e)})}
 // 规则读取失败时禁用保存按钮，避免误清空用户规则
 var RULESOK=false;
@@ -321,7 +327,10 @@ function testAll(){if(busy)return;busy=true;updStatus();var i=0;
     testOne(i).then(function(){i++;document.getElementById("status").textContent="测延迟 "+i+"/"+ALL.length;setTimeout(step,80)},
       function(){busy=false;updStatus();document.getElementById("status").textContent="测延迟中断"})}step()}
 function speedBatch(){var names=ALL.filter(function(n){return SEL[n.name]}).map(function(n){return n.name});
-  if(!names.length||busy)return;busy=true;updStatus();
+  if(!names.length||busy)return;
+  // 服务端 /api/speedbatch 超过 60 个直接回 400 bad names，不先拦的话用户只会看到一句英文。
+  if(names.length>60){document.getElementById("status").textContent="一次最多测 60 个，现在勾了 "+names.length+" 个，请先取消一部分";return}
+  busy=true;updStatus();
   document.getElementById("status").textContent="测速中（"+names.length+" 个）…";
   // 服务端 /api/speedbatch 自己就会把整个数组串行排好队，
   // 以前这里一次只发一个名字，等于每个节点都单开一次请求，服务端的队列和 batchBusy 全成了摆设。
@@ -346,6 +355,7 @@ function autopick(){var f=document.getElementById("fstatus");
 function apply(){var sel=Object.keys(SEL).filter(function(k){return SEL[k]});
   var f=document.getElementById("fstatus");
   if(!sel.length){f.className="err";f.textContent="至少要勾一个节点（空池会变成全部直连）";return}
+  if(sel.length>60){f.className="err";f.textContent="一次最多应用 60 个，现在勾了 "+sel.length+" 个，请先取消一部分";return}
   confirmBox("应用后会重载配置，当前连接会断开重连。应用 "+sel.length+" 个节点？",function(){
   busy=true;updStatus();f.className="";f.textContent="应用中…";
   post("/api/apply",{selected:sel}).then(function(d){busy=false;updStatus();

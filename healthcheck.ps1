@@ -9,6 +9,9 @@ if (-not (Test-Path ([IO.Path]::Combine($dir, 'mihomo-windows-amd64.exe')))) {
   if (Test-Path ([IO.Path]::Combine($up, 'mihomo-windows-amd64.exe'))) { $dir = $up }
 }
 $logDir = [IO.Path]::Combine($dir, 'logs')
+# 日志目录不保证存在：pack.ps1 打 zip 时不含空目录，绿色版第一次跑就没 logs，
+# 后面 SetStreak / WantSave 全部静默失败，$fails 永远是 1，永远不会升级到「重启内核」。
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log    = [IO.Path]::Combine($logDir, 'health.log')
 $fixLog = [IO.Path]::Combine($logDir, 'fix.log')
 $state  = [IO.Path]::Combine($logDir, 'health.fail')
@@ -23,7 +26,14 @@ $regKey = 'HKCU' + $bs + 'Software' + $bs + 'Microsoft' + $bs + 'Windows' + $bs 
 function W($m) { ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) | Add-Content -Path $log -Encoding UTF8 }
 function F($m) { ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) | Add-Content -Path $fixLog -Encoding UTF8 }
 function Code($url, $proxy) {
-  $a = @('-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '7', '--noproxy', '*')
+  # curl 的 --noproxy '*' 会把 -x 一起压掉（变成不走任何代理的直连），而 curl 自己不报错。
+  # 于是 ProxyOk 实际一直在测「直连」：代理挂了照样 204，自检永远发现不了，
+  # 还会据此把系统代理打开指向一个死端口，用户直接断网。
+  # 走代理时换成一个不可能匹配的主机名：既保住 -x，也顶掉环境变量里的 no_proxy。
+  # （不能用 --noproxy '' —— PowerShell 会把空字符串参数吞掉，下一个参数会被当成它的值。）
+  $np = '*'
+  if ($proxy) { $np = '0' }
+  $a = @('-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '7', '--noproxy', $np)
   if ($proxy) { $a += '-x'; $a += $proxy }
   $a += $url
   $out = & curl.exe @a
@@ -44,15 +54,32 @@ function ProxyOnNow {
   if ($k -and $k.ProxyEnable -eq 1 -and (('' + $k.ProxyServer) -like '*10820*')) { return $true }
   return $false
 }
+# 原来这里直接 reg.exe 改注册表，既不备份也不还原 ProxyOverride，而 set_proxy.ps1 的
+# 备份文件里压根没存 ProxyOverride —— 于是用户自己的绕过列表（内网 OA、银行客户端那些）
+# 会被这条硬编码值永久覆盖掉，事后还原也找不回来。
+# 统一走 set_proxy.ps1：它会备份/还原 ProxyEnable、ProxyServer、AutoConfigURL、ProxyOverride。
 function ProxyOnForce {
+  $sp = [IO.Path]::Combine($dir, 'set_proxy.ps1')
+  if (Test-Path $sp) {
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $sp -On 1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return }
+  }
+  # 脚本缺失/失败时的兜底：只动 ProxyEnable 和 ProxyServer，绝不能碰 ProxyOverride。
   & reg.exe add $regKey /v ProxyEnable /t REG_DWORD /d 1 /f | Out-Null
   & reg.exe add $regKey /v ProxyServer /t REG_SZ /d '127.0.0.1:10820' /f | Out-Null
-  & reg.exe add $regKey /v ProxyOverride /t REG_SZ /d 'localhost;127.*;10.*;192.168.*;<local>' /f | Out-Null
 }
 function ProxyOff { & reg.exe add $regKey /v ProxyEnable /t REG_DWORD /d 0 /f | Out-Null }
 function TunAdapter { return (Get-NetAdapter -Name 'Mihomo' -ErrorAction SilentlyContinue) }
 function TunOn  { $a = TunAdapter; if ($a -and $a.Status -ne 'Up') { Enable-NetAdapter -Name 'Mihomo' -Confirm:$false -ErrorAction SilentlyContinue } }
 function TunOff { $a = TunAdapter; if ($a -and $a.Status -eq 'Up') { Disable-NetAdapter -Name 'Mihomo' -Confirm:$false -ErrorAction SilentlyContinue } }
+# 用户到底想不想要 TUN，看面板落盘的 state.json，不要自己猜。
+# 否则用户点「一键恢复上网」把 TUN 关掉之后，5 分钟后自检又会把它打开，直连被推翻。
+function TunWanted {
+  try {
+    $s = Get-Content -Path ([IO.Path]::Combine($panelDir, 'state.json')) -Raw | ConvertFrom-Json
+    return [bool]$s.tun
+  } catch { return $false }
+}
 # 用户意图：1=想用代理（默认），0=用户自己关了。只在一切正常时跟随面板状态更新。
 function WantOn {
   $p = 1
@@ -61,9 +88,9 @@ function WantOn {
 }
 function WantSave($v) { Set-Content -Path $want -Value $v -Encoding ASCII }
 function KillCores {
-  Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '\*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
-function CoresLeft { return @(Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '*') }) }
+function CoresLeft { return @(Get-CimInstance Win32_Process -Filter ("Name='mihomo-windows-amd64.exe'") | Where-Object { $_.CommandLine -like ('*' + $dir + '\*') }) }
 function IsAdmin {
   try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
 }
@@ -111,12 +138,25 @@ function WaitProxy($sec) {
   return $false
 }
 
+# 用户点了「完全退出」，托盘会在安装目录留下这个标记；自检自愈就别再把程序拉回来，
+# 否则「完全退出」最多 5 分钟就被推翻（托盘、内核、系统代理全部复活）。
+# -Fix / -Rescue 是用户自己点的按钮，照常执行；-Fix 修好后顺手把标记清掉。
+$fq = [IO.Path]::Combine($dir, 'fully-quit.flag')
+if (-not $Fix -and -not $Rescue -and (Test-Path $fq)) { exit 0 }
+
 if ($Rescue) {
   ProxyOff
   TunOff
   SetStreak 0
-  W 'manual rescue: proxy and TUN off, direct internet'
-  F '已切回直连：系统代理已关闭、TUN 网卡已停用，你现在可以正常上网。下次想用代理，点托盘「修复代理」即可。'
+  $ad = TunAdapter
+  if ($ad -and $ad.Status -eq 'Up') {
+    # Disable-NetAdapter 没有管理员权限会静默失败，原来这里照样报「已停用」，用户其实还断着网。
+    W 'manual rescue: proxy off, but TUN adapter still up (needs admin)'
+    F '系统代理已关闭；但 TUN 网卡没能停用（需要管理员权限，可能刚才没有提权）。如果还是上不了网，请右键本脚本「以管理员身份运行」再点一次，或在面板里关掉 TUN。'
+  } else {
+    W 'manual rescue: proxy and TUN off, direct internet'
+    F '已切回直连：系统代理已关闭、TUN 网卡已停用，你现在可以正常上网。下次想用代理，点托盘「修复代理」即可。'
+  }
   exit 0
 }
 
@@ -149,6 +189,7 @@ if ($Fix) {
     ProxyOnForce
     WantSave 1
     SetStreak 0
+    Remove-Item $fq -Force -ErrorAction SilentlyContinue
     F '修复完成：代理可用（204），系统代理已打开。'
     W 'manual fix: ok'
     exit 0
@@ -191,7 +232,9 @@ if (-not $tray) {
 if ($ok) {
   $st = PanelStatus
   if ($p -eq 1 -and $st -and ($st.PSObject.Properties.Name -contains 'proxyOn')) { WantSave ([int][bool]$st.proxyOn) }
-  if (CoreAlive) { TunOn }
+  # 只有用户本来就在用 TUN 才把它打开：否则「一键恢复上网」把 TUN 关掉之后
+  # 自检会在 5 分钟内又把它打开，auto-route 路由回死网卡，等于全网黑洞。
+  if (CoreAlive -and (TunWanted)) { TunOn }
   SetStreak 0
   W ('ok proxy=204 panel=' + $p + ' tray=' + [int]$tray)
   exit 0
@@ -211,7 +254,7 @@ if ($direct -and $CoreAlive -and $fails -lt 3) {
 W ('streak=' + $fails + ' -> restart core')
 KillCores
 Start-Sleep -Seconds 1
-TunOn
+if (TunWanted) { TunOn }
 if (-not (CheckConfig)) { W 'config check failed' }
 if (StartGuard) { W 'started watchdog' } else { W ('watchdog already running: ' + (Guards).Count) }
 if (-not (PanelOk)) { StartPanel; Start-Sleep -Seconds 4 }

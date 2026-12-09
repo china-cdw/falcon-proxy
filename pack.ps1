@@ -29,23 +29,22 @@ $built = Join-Path $src 'panel\Falcon.exe'
 if (Test-Path $built) { Copy-Item $built (Join-Path $stage 'Falcon.exe') -Force }
 
 # panel 目录：只放运行必需文件，绝不打包用户数据
-$only = @('server.js', 'index.html', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'set_proxy.ps1', 'falcon.ico')
+$only = @('server.js', 'index.html', 'StartPanel.vbs', 'app.manifest', 'rules.json', 'install_task.ps1', 'install_tray.ps1', 'falcon.ico')
 Get-ChildItem (Join-Path $src 'panel') -File | Where-Object { $only -contains $_.Name } | ForEach-Object {
   Copy-Item $_.FullName (Join-Path $stage 'panel') -Force
 }
-# set_proxy.ps1 根目录已放；server.js 调用路径为 panel\set_proxy.ps1，这里再放一份
-if (Test-Path (Join-Path $src 'set_proxy.ps1')) { Copy-Item (Join-Path $src 'set_proxy.ps1') (Join-Path $stage 'panel\set_proxy.ps1') -Force }
+# set_proxy.ps1 只放根目录一份：panel 下曾经还有一份副本，两份改一份就不同步，
+# server.js 跑到旧副本把用户的代理绕过列表永久冲掉。现在 server.js 也统一调根目录那份。
 
 Write-Host '4/5 自检关键文件'
-$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\index.html', 'panel\StartPanel.vbs', 'panel\set_proxy.ps1', 'panel\app.manifest', 'panel\falcon.ico')
+$must = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'set_proxy.ps1', '一键启动.vbs', '一键停止.vbs', 'StartMihomo.vbs', '_restart_core.ps1', 'healthcheck.ps1', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', '使用说明.txt', 'panel\server.js', 'panel\index.html', 'panel\StartPanel.vbs', 'panel\app.manifest', 'panel\falcon.ico')
 $missing = @()
 foreach ($f in $must) { if (-not (Test-Path (Join-Path $stage $f))) { $missing += $f } }
 if ($missing.Count) { throw ('打包自检失败，缺少：' + ($missing -join ', ')) }
-# 两份 set_proxy.ps1 必须一致，否则安装模式会用回旧版（备份路径写死）
-$h1 = (Get-FileHash (Join-Path $stage 'set_proxy.ps1') -Algorithm SHA256).Hash
-$h2 = (Get-FileHash (Join-Path $stage 'panel\set_proxy.ps1') -Algorithm SHA256).Hash
-if ($h1 -ne $h2) { throw '根目录与 panel 下的 set_proxy.ps1 不一致' }
-Write-Host '  关键文件齐全，两份 set_proxy.ps1 一致' -ForegroundColor Green
+# 只保留一份 set_proxy.ps1：panel 下那份是旧副本，改一处漏一处，
+# server.js 跑到旧版会把用户的代理绕过列表永久冲掉。出现第二份就说明又分叉了。
+if (Test-Path (Join-Path $stage 'panel\set_proxy.ps1')) { throw 'panel\\set_proxy.ps1 不该再被打包（与根目录重复，会导致版本分叉）' }
+Write-Host '  关键文件齐全，set_proxy.ps1 只有根目录一份' -ForegroundColor Green
 
 Write-Host '5/5 打包'
 $zip = Join-Path $out 'Falcon-green-win64.zip'

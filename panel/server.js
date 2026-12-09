@@ -11,6 +11,11 @@ const CURL_EXE = path.join(SYS_DIR, 'curl.exe');
 const REG_EXE = path.join(SYS_DIR, 'reg.exe');
 const PS_EXE = path.join(process.env.WINDIR ? process.env.WINDIR : 'C:\\Windows', 'System32\\WindowsPowerShell', 'v1.0', 'powershell.exe');
 const { execFile } = require('child_process');
+// curl 的 --noproxy '*' 会把 -x 一起压掉（变成不走任何代理的直连），而 curl 自己不报错。
+// 于是所有「必须走本地代理」的请求都悄悄变成了直连：测速测出来的是本机带宽、
+// 出口 IP 显示成用户自己的 ISP、探活永远 204（一键自救和自检永远报正常，代理挂了也发现不了）。
+// 走代理时换成一个不可能匹配的主机名：既保住 -x，也顶掉环境变量里可能存在的 no_proxy。
+const noproxyFor = via => (via ? '0' : '*');
 
 const DIR = path.resolve(__dirname, '..');
 const PANEL = path.join(DIR, 'panel');
@@ -54,7 +59,7 @@ function readJson(p, def) { try { return JSON.parse(fs.readFileSync(p, 'utf8'));
 function writeAtomic(p, s) { const t = p + '.tmp'; fs.writeFileSync(t, s); fs.renameSync(t, p); }
 // 收紧敏感文件权限：默认继承的 ACL 会让同机其他认证用户读取令牌与节点凭据
 function currentUser() {
-  try { return require('child_process').execFileSync('whoami.exe', [], { encoding: 'utf8', windowsHide: true, timeout: 8000 }).trim(); }
+  try { return require('child_process').execFileSync(path.join(SYS_DIR, 'whoami.exe'), [], { encoding: 'utf8', windowsHide: true, timeout: 8000 }).trim(); }
   catch (e) { return (process.env.USERDOMAIN || '') + '\\' + (process.env.USERNAME || ''); }
 }
 function lockFile(f) {
@@ -62,7 +67,7 @@ function lockFile(f) {
     if (!fs.existsSync(f)) return;
     const u = currentUser();
     if (!u) return;
-    require('child_process').execFileSync('icacls.exe', [f, '/inheritance:r', '/grant:r', u + ':F'],
+    require('child_process').execFileSync(path.join(SYS_DIR, 'icacls.exe'), [f, '/inheritance:r', '/grant:r', u + ':F'],
       { stdio: 'ignore', windowsHide: true, timeout: 10000 });
   } catch (e) { /* 权限收紧失败不应影响服务启动 */ }
 }
@@ -91,10 +96,14 @@ function staleBusy() {
     busy = false;
     try {
       applying = false;
-      applyQueue.length = 0;
+      // 直接 length=0 清空队列会让排队的请求永远收不到回调，对应的 HTTP 连接就一直挂着不返回。
+      // 先把队列搬走再逐个回调失败，调用方才能正常收尾（回调里可能再次入队，所以必须先搬空）。
+      const aq = applyQueue.splice(0, applyQueue.length);
+      const sq = speedQ.splice(0, speedQ.length);
       speedBusy = false;
-      speedQ.length = 0;
       fillStop();
+      aq.forEach(j => { try { j.cb({ ok: false, error: '操作超过 10 分钟仍未结束，已被中止，请重试' }); } catch (e) {} });
+      sq.forEach(j => { try { j.cb({ error: 'aborted' }); } catch (e) {} });
     } catch (e) { log('staleBusy reset partial: ' + e.message); }
   }
 }
@@ -183,7 +192,7 @@ function saveSub(o) { writeAtomic(SUBFILE, JSON.stringify({ version: 2, items: o
 // 判断当前进程是否有管理员权限（TUN 建虚拟网卡需要）
 function isAdmin() {
   try {
-    require('child_process').execFileSync('net.exe', ['session'], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+    require('child_process').execFileSync(path.join(SYS_DIR, 'net.exe'), ['session'], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
     return true; // net session 成功即表示是管理员
   } catch (e) { return false; }
 }
@@ -562,7 +571,7 @@ function curlSub(url, viaProxy, cb, ua) {
     let hop = 0, lastHeaders = '';
     const step = () => {
       const cur = targets[targets.length - 1];
-      const args = ['-sS', '--noproxy', '*', '--max-time', '30', '--max-redirs', '0',
+      const args = ['-sS', '--noproxy', noproxyFor(viaProxy), '--max-time', '30', '--max-redirs', '0',
         '--proto', '=https,http', '--proto-redir', '=https,http', '--max-filesize', '5242880',
         '-A', ua || SUBUA, '-H', 'Accept: */*', '-D', hdr, '-o', bod];
       // 直连时用 --connect-to 固定已校验 IP，防 DNS rebinding；走代理时由代理解析
@@ -670,7 +679,12 @@ function refreshSubs(opts, cb) {
       Object.keys(uu).forEach(t => { uns[t] = (uns[t] || 0) + uu[t]; });
       (x.r.nodes || []).forEach(n => { const k = nodeKey(n); if (seen[k]) return; seen[k] = 1; merged.push(n); });
     });
-    const old = NODES.slice();
+    // old 是回滚用的快照，必须保持订阅刷新前的原样，不能被下面的标记污染。
+    // manual 是从 old 里筛出来的对象引用，直接 n.manual = true 改的就是 old 自己，
+    // 于是回滚 setNodes(old) 会把「手动节点」标记一起写回 nodes.json，
+    // 下次刷新这些订阅节点就被永久当成手动节点留着，再也清不掉。
+    // 所以筛出来之后克隆一份再改，defaultOn 也只打在克隆上（nodes = merged + 这些克隆）。
+    const old = JSON.parse(JSON.stringify(NODES));
     const oldByName = {};
     old.forEach(n => { oldByName[n.name] = n; });
     const byId = {};
@@ -684,7 +698,7 @@ function refreshSubs(opts, cb) {
       if (byId[idKey(n)]) return false;
       if (subNames.indexOf(n.name) >= 0) return false;
       return true;
-    });
+    }).map(n => JSON.parse(JSON.stringify(n)));
     manual.forEach(n => { n.manual = true; });
     const manualClean = manual.filter(n => !infoLabel(n.label));
     const nodes = merged.concat(manualClean);
@@ -704,22 +718,24 @@ function refreshSubs(opts, cb) {
     }
     setNodes(nodes);
     nodes.forEach(n => { n.defaultOn = sel.indexOf(n.name) >= 0; });
-    try {
-      const res = readRes(); const keep = {};
-      Object.keys(res).forEach(k => {
-        if (nodes.some(n => n.name === k)) { keep[k] = res[k]; return; }
-        const o = oldByName[k];
-        if (o && byId[idKey(o)]) { keep[byId[idKey(o)]] = res[k]; }
-      });
-      saveRes(keep);
-    } catch (e) {}
+    // 测速结果的裁剪放到应用成功之后：先裁再应用的话，写配置失败时
+    // 旧节点的延迟/速度数据已经被删掉，回滚也救不回来。
+    const resBefore = readRes();
+    const keep = {};
+    Object.keys(resBefore).forEach(k => {
+      if (nodes.some(n => n.name === k)) { keep[k] = resBefore[k]; return; }
+      const o = oldByName[k];
+      if (o && byId[idKey(o)]) { keep[byId[idKey(o)]] = resBefore[k]; }
+    });
     applyConfig(sel, ar => {
       if (!ar || !ar.ok) {
         setNodes(old);
         try { writeAtomic(NODES_FILE, JSON.stringify(old, null, 2)); } catch (e) {}
+        try { saveRes(resBefore); } catch (e) {}
         log('sub apply failed: ' + (ar && ar.error));
         return cb({ error: '节点已下载，但写配置失败，已回退：' + ((ar && ar.error) || '') });
       }
+      try { saveRes(keep); } catch (e) { log('saveRes keep failed: ' + e.message); }
       try { writeAtomic(NODES_FILE, JSON.stringify(nodes, null, 2)); } catch (e) { log('nodes.json write failed: ' + e.message); }
       saveState(sel, null, null);
       const okIds = {};
@@ -1082,7 +1098,7 @@ function quickProbe(cb) {
   // 多个探测地址依次试，任意一个 200/204 就算通（单点被墙/抽风不再误判成断网）
   const tryAt = i => {
     if (i >= HEAL_URLS.length) return cb(false);
-    execFile(CURL_EXE, ['-s', '--noproxy', '*', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
+    execFile(CURL_EXE, ['-s', '--noproxy', noproxyFor(true), '-o', 'NUL', '-w', '%{http_code}', '--max-time', '8',
       '-x', 'http://127.0.0.1:' + MIXED_PORT, HEAL_URLS[i]], { timeout: 12000 }, (err, stdout) => {
       const c = String(stdout || '').trim();
       if (!err && (c === '200' || c === '204')) return cb(true);
@@ -1094,13 +1110,14 @@ function quickProbe(cb) {
 
 function healCandidates() {
   const st = readState();
-  const order = st.selected.filter(n => INDEPENDENT[n]).concat(st.selected.filter(n => !INDEPENDENT[n]).slice(0, 2));
-  // 池子里的都试过还不行，再把池子外、测过延迟的独立入口当备胎。
-  // （原来这里写死了作者自己机场的节点名，对订阅节点永远无效。）
+  // 候选必须已经在池子里：主出口组的成员只有 state.selected（buildConfig 里 mainList = ordered(sel, head)），
+  // 池外节点 PUT /proxies/主出口 必然 400，池内全挂时自愈会一个都切不过去。
+  // 池内先试独立入口（直播/登录靠它们），其余按实测延迟从低到高补。
   const res = readRes();
-  allNames().filter(n => INDEPENDENT[n] && order.indexOf(n) < 0 && res[n] && res[n].delay > 0)
-    .sort((a, b) => res[a].delay - res[b].delay).slice(0, 4).forEach(n => order.push(n));
-  return order.filter(validName).slice(0, 6);
+  const d = n => (res[n] && res[n].delay > 0) ? res[n].delay : 99999;
+  const indep = st.selected.filter(n => INDEPENDENT[n]).sort((a, b) => d(a) - d(b));
+  const rest = st.selected.filter(n => !INDEPENDENT[n]).sort((a, b) => d(a) - d(b));
+  return indep.concat(rest).filter(validName).slice(0, 6);
 }
 
 function heal(cb) {
@@ -1200,21 +1217,28 @@ function persistHead(force, tries) {
     else log('persistHead skipped (busy)');
     return;
   }
+  const tmp = CFG + '.sel.' + process.pid + '.' + Date.now();
   try {
     const st = readState();
     const text = buildConfig(st.selected, st.mode);
     if (!text) return;
-    const tmp = CFG + '.sel.' + process.pid + '.' + Date.now();
     fs.writeFileSync(tmp, text);
-    fs.renameSync(tmp, CFG);
-    log('config rewritten to persist selection');
-  } catch (e) { log('persistHead failed: ' + e.message); }
+  } catch (e) { log('persistHead failed: ' + e.message); try { fs.unlinkSync(tmp); } catch (x) {} return; }
+  // 不能直接 rename：rules.json / nodes.json 在上次成功应用之后被改过的话，
+  // 这里会把一份内核拒绝的配置写成唯一生效文件，核心下次重启直接起不来（只剩 .lastgood 兜底）。
+  checkConfig(tmp, bad => {
+    try {
+      if (!bad) { fs.renameSync(tmp, CFG); log('config rewritten to persist selection'); }
+      else log('persistHead skipped: generated config invalid');
+    } catch (e) { log('persistHead rename failed: ' + e.message); }
+    try { fs.unlinkSync(tmp); } catch (e) {}
+  });
 }
 
 function speedOne(name, cb) {
   setGroup(G_TEST, name, (e, code) => {
     if (e || code !== 204) return cb({ error: 'switch failed' });
-    execFile(CURL_EXE, ['-s', '--noproxy', '*', '--max-time', '6', '-x', 'http://127.0.0.1:' + SPEED_PORT,
+    execFile(CURL_EXE, ['-s', '--noproxy', noproxyFor(true), '--max-time', '6', '-x', 'http://127.0.0.1:' + SPEED_PORT,
       '-o', 'NUL', '-w', '%{size_download} %{time_total}', SPEED_URL],
       { timeout: 20000 }, (err, stdout) => {
         const parts = String(stdout || '').trim().split(/\s+/);
@@ -1284,6 +1308,9 @@ function probeDelays(names, opts, cb) {
         active++; activeByKey[k] = (activeByKey[k] || 0) + 1;
         testDelay(nm, r => {
           active--; activeByKey[k]--; finished++;
+          // 长操作（自动择优在 200+ 节点上能跑十分钟）必须持续刷新看门狗，
+          // 否则 busySince 不动，600 秒后 staleBusy 会在操作还在跑的时候强行复位。
+          touchOp();
           out[nm] = r;
           try {
             const all = readRes();
@@ -1508,7 +1535,7 @@ function gatherStatus(cb) {
 let ipCache = { at: 0, data: null };
 function ipInfo(cb) {
   if (ipCache.data && Date.now() - ipCache.at < 60000) return cb(ipCache.data);
-  execFile(CURL_EXE, ['-s', '--noproxy', '*', '--max-time', '8', '-x', 'http://127.0.0.1:' + MIXED_PORT, 'http://ip-api.com/json/?fields=status,country,regionName,city,query,isp'], { timeout: 12000 }, (e, so) => {
+  execFile(CURL_EXE, ['-s', '--noproxy', noproxyFor(true), '--max-time', '8', '-x', 'http://127.0.0.1:' + MIXED_PORT, 'http://ip-api.com/json/?fields=status,country,regionName,city,query,isp'], { timeout: 12000 }, (e, so) => {
     try { const j = JSON.parse(so || '{}'); if (j && j.query) { ipCache = { at: Date.now(), data: j }; return cb(j); } } catch (x) {}
     cb({ error: 'ip lookup failed' });
   });
@@ -1688,10 +1715,16 @@ const server = http.createServer((req, res) => {
             // 脚本退出码 2 = 提权启动失败（通常是用户取消了 UAC 弹窗）
             let elevatedFailed = false;
             try { elevatedFailed = (e3 && Number(e3.code) === 2); } catch (x) { }
+            // fin 保证只收尾一次：重试的 setTimeout 原来写在 left<=0 分支外面，
+            // 回滚做完还会再排一次 tryProbe(-1)，于是每轮都重跑 buildConfig + 校验 + 写配置，永远停不下来。
+            let fin = false;
             const tryProbe = left => {
+              if (fin) return;
               probe(rp => {
-                if (rp) { endOp(gen); return json({ ok: true, tun: on, restarted: true }); }
+                if (fin) return;
+                if (rp) { fin = true; endOp(gen); return json({ ok: true, tun: on, restarted: true }); }
                 if (left <= 0) {
+                  fin = true;
                   saveState(st.selected, null, null, !on);
                   let cfgTxt = '';
                   try { cfgTxt = buildConfig(st.selected); } catch (e) { cfgTxt = ''; }
@@ -1707,6 +1740,7 @@ const server = http.createServer((req, res) => {
                     try { fs.unlinkSync(tmpCfg); } catch (e) {}
                     finishRb();
                   });
+                  return;
                 }
                 setTimeout(() => tryProbe(left - 1), 4000);
               });
@@ -1730,9 +1764,20 @@ const server = http.createServer((req, res) => {
         }
         const gen = beginOp();
         if (!gen) return json({ error: 'busy' }, 409);
-        try { writeAtomic(RULESF, JSON.stringify(clean, null, 2)); } catch (e) {}
+        const oldRules = readRules();
+        // 写盘失败不能吞：吞了界面会显示「规则已生效」，重启后规则全丢。
+        try { writeAtomic(RULESF, JSON.stringify(clean, null, 2)); }
+        catch (e) { endOp(gen); return json({ error: '规则保存失败：' + safeErr(e.message) }, 500); }
         log('rules saved ' + clean.length);
-        applyConfig(readState().selected, r => { endOp(gen); json(r.ok ? { ok: true, rules: clean, members: r.members } : r, r.ok ? 200 : 400); });
+        applyConfig(readState().selected, r => {
+          endOp(gen);
+          if (!r.ok) {
+            // 应用失败时运行中的配置还是旧的，磁盘上的规则必须跟着回退，否则两边不一致。
+            try { writeAtomic(RULESF, JSON.stringify(oldRules, null, 2)); } catch (e) { log('rules rollback failed: ' + e.message); }
+            return json(r, 400);
+          }
+          json({ ok: true, rules: clean, members: r.members });
+        });
       });
     }
     if (u.pathname === '/api/subs') {
@@ -1903,19 +1948,22 @@ const server = http.createServer((req, res) => {
         const i = NODES.findIndex(x => x.name === nm);
         if (i < 0) return json({ error: '没有这个节点' }, 404);
         if (!NODES[i].manual) return json({ error: '这个节点来自订阅，请到「订阅规则」里删订阅' }, 400);
+        // 必须在 splice 之前读状态：readState() 会用 validName 过滤 selected，
+        // 节点删掉之后它已经不在 st.selected 里，后面再比长度恒为相等，
+        // wasInPool 永远是 false，运行中的内核和 config.yaml 会继续引用一个已删除的节点。
+        const before = readState();
+        const wasInPool = before.selected.indexOf(nm) >= 0;
         NODES.splice(i, 1);
         delete INDEPENDENT[nm];
         try { writeAtomic(NODES_FILE, JSON.stringify(NODES, null, 2)); } catch (e) { return json({ error: '保存失败' }, 500); }
         const all = readRes(); if (all[nm]) { delete all[nm]; saveRes(all); }
         // 删掉的节点要从池子和各组 head 里摘掉，否则配置里仍引用它、界面还显示它已勾选。
-        const st = readState();
-        const sel = st.selected.filter(x => x !== nm);
-        const head = Object.assign({}, st.head);
+        const head = Object.assign({}, before.head);
         Object.keys(head).forEach(g => { if (head[g] === nm) delete head[g]; });
-        const wasInPool = sel.length !== st.selected.length;
-        if (wasInPool || Object.keys(head).length !== Object.keys(st.head).length) saveState(sel, head, st.mode, st.tun, st.allowLan);
-        log('node removed: ' + nm);
-        if (wasInPool && sel.length) applyConfig(sel, r => { if (!r.ok) log('nodes remove reapply failed: ' + r.error); });
+        const sel = before.selected.filter(x => x !== nm);
+        saveState(sel, head, before.mode, before.tun, before.allowLan);
+        log('node removed: ' + nm + (wasInPool ? ' (was in pool)' : ''));
+        if (sel.length) applyConfig(sel, r => { if (!r.ok) log('nodes remove reapply failed: ' + r.error); });
         json({ ok: true });
       });
     }
@@ -2031,13 +2079,22 @@ const server = http.createServer((req, res) => {
         batchBusy = true;
         const out = {}; let i = 0;
         const step = () => {
-          if (i >= names.length) { batchBusy = false; return json({ results: out }); }
-          const nm = names[i++];
-          speedOneQ(nm, r => {
-            out[nm] = r.error ? null : r.mbps;
-            if (!r.error) { const all = readRes(); all[nm] = Object.assign({}, all[nm] || {}, { mbps: r.mbps, mbpsTs: Date.now() }); saveRes(all); }
-            step();
-          });
+          // 回调里一旦抛异常，batchBusy 会永久停在 true，之后所有批量测速都只回 409。
+          try {
+            if (i >= names.length) { batchBusy = false; return json({ results: out }); }
+            const nm = names[i++];
+            speedOneQ(nm, r => {
+              try {
+                out[nm] = r.error ? null : r.mbps;
+                if (!r.error) { const all = readRes(); all[nm] = Object.assign({}, all[nm] || {}, { mbps: r.mbps, mbpsTs: Date.now() }); saveRes(all); }
+              } catch (e) { out[nm] = null; log('speedbatch save failed: ' + e.message); }
+              step();
+            });
+          } catch (e) {
+            batchBusy = false;
+            log('speedbatch aborted: ' + e.message);
+            try { json({ error: '测速中断：' + safeErr(e.message) }, 500); } catch (x) {}
+          }
         };
         step();
       });
@@ -2098,7 +2155,10 @@ const server = http.createServer((req, res) => {
         if (err) return json({ error: 'bad json' }, 400);
         const on = !!(b && b.on);
         log('tray proxy ' + (on ? 'on' : 'off'));
-        execFile(PS_EXE, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(PANEL, 'set_proxy.ps1'), '-On', on ? '1' : '0'], { timeout: 15000 }, (e2, so, se) => {
+        // 必须用根目录那份 set_proxy.ps1：panel 下曾经还有一份副本，两份改一份就不同步，
+        // 这次就是副本没跟上，导致 /api/proxy（网页和托盘的开关代理）一直在跑没修过的旧逻辑，
+        // 把用户的绕过列表永久冲掉。全项目统一走根目录一份（Tray.cs / healthcheck.ps1 / uninstall.ps1 早就都是）。
+        execFile(PS_EXE, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(DIR, 'set_proxy.ps1'), '-On', on ? '1' : '0'], { timeout: 15000 }, (e2, so, se) => {
           if (e2) return json({ error: 'proxy toggle failed: ' + String(se || e2.message).slice(0, 150) }, 500);
           json({ ok: true, on: on });
         });

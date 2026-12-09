@@ -1807,6 +1807,9 @@ class MainForm : Form
         string t = lLanAddr.Text == null ? "" : lLanAddr.Text;
         int k = t.IndexOf("：");
         if (k >= 0) { t = t.Substring(k + 1); }
+        // 剩下的还带着「，用户名 xxx，密码 yyy」，直接进剪贴板等于把局域网口令到处泄露。
+        int c = t.IndexOf("，");
+        if (c >= 0) { t = t.Substring(0, c); }
         if (t == "" || t.IndexOf(":") < 0) { SetFoot("还没读到局域网地址", P.Warn); return; }
         try { Clipboard.SetText(t); SetFoot("局域网地址已复制：" + t, P.Ok); }
         catch (Exception) { }
@@ -2544,13 +2547,16 @@ class MainForm : Form
     {
         List<string> names = CheckedNames();
         if (names.Count == 0) { U.Info("至少要勾一个节点，否则没有出口可用。", true); return; }
+        if (names.Count > 60) { U.Info("后台上限是 60 个节点，现在勾了 " + names.Count + " 个，请先取消一部分。", true); return; }
         string body = NamesJson("selected", names);
         string msg = "把这 " + names.Count + " 个节点设为加速池并立即生效吗？";
         if (!U.Confirm(msg)) { return; }
         RunAsync("正在应用配置…", () => Api.Post("/api/apply", body, 120000), r =>
         {
             if (r.IndexOf("\"ok\":true") < 0) { SetFoot("应用失败：" + ErrText(r), P.Err); U.Info("应用失败：\r\n" + ErrText(r), true); return; }
-            dirty = false;
+            // 服务端的节点数据（defaultOn、生效池）已经变了，这里必须标 dirty，
+            // 否则窗口隐藏时走不到 RebuildNodes，用户之后打开「节点」页看到的还是旧数据。
+            dirty = true;
             selEdited = false;
             SetFoot("配置已生效", P.Ok);
         });
@@ -2560,6 +2566,7 @@ class MainForm : Form
     {
         List<string> names = CheckedNames();
         if (names.Count == 0) { U.Info("先勾选要测速的节点。", true); return; }
+        if (names.Count > 60) { U.Info("后台上限是 60 个节点，现在勾了 " + names.Count + " 个，请先取消一部分。", true); return; }
         if (names.Count > 10)
         {
             if (!U.Confirm("勾了 " + names.Count + " 个，每个约 6 秒，全部测完约 " + (names.Count * 7) + " 秒。继续吗？")) { return; }
@@ -2578,7 +2585,8 @@ class MainForm : Form
         RunAsync("正在自动择优（先测延迟，再给候选测速）…", () => Api.Post("/api/autopick", "{\"count\":6}", 600000), r =>
         {
             if (r.IndexOf("\"ok\":true") < 0) { SetFoot("自动择优失败：" + ErrText(r), P.Err); return; }
-            dirty = false;
+            // 同 ApplySelected：择优改了池子，要标 dirty 让节点页下次重建。
+            dirty = true;
             selEdited = false;
             string picked = PickList(r);
             SetFoot("自动择优完成，已生效：" + picked, P.Ok);

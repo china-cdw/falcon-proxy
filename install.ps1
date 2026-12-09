@@ -21,26 +21,83 @@ if (Get-Process -Name 'Falcon' -ErrorAction SilentlyContinue) {
 foreach ($t in 'DSH-MihomoPanel', 'DSH-MihomoCore', 'DSH-MihomoTray', 'DSH-MihomoHealth', 'DSH-MihomoBoot') {
   Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
 }
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*server.js*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Get-CimInstance Win32_Process -Filter "Name='mihomo-windows-amd64.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '\*server.js*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='mihomo-windows-amd64.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '\*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '\*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 2
+
+# 开着 TUN 时内核是提权进程，上面的 Stop-Process 会被拒绝（并被 SilentlyContinue 吞掉）。
+# 接下来覆盖 exe 会撞共享冲突，整个安装当场中断 —— 而任务已经停掉、系统代理还指着死端口，
+# 用户就直接断网了。杀不干净就请求提权再杀一次。
+# 必须用安装目录里那份 _restart_core.ps1：它按自己的路径定位 $dir，只认 $dst 下的内核进程。
+# 拿安装包目录（$src）那份去跑，它找的是 $src 下的内核，一个都匹配不上，白弹一次 UAC。
+$dstCore = Join-Path $dst '_restart_core.ps1'
+$srcCore = Join-Path $src '_restart_core.ps1'
+function CoresLeft { return @(Get-CimInstance Win32_Process -Filter "Name='mihomo-windows-amd64.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like ('*' + $dst + '\*') }) }
+if ((CoresLeft).Count -gt 0) {
+  Write-Host '内核还在运行（开着 TUN 时需要管理员权限才能停掉），正在请求提权…' -ForegroundColor Yellow
+  try {
+    $rc = $null
+    if (Test-Path $dstCore) { $rc = $dstCore } elseif (Test-Path $srcCore) { $rc = $srcCore }
+    if ($rc) {
+      $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $rc + '" -KillOnly')
+      if ($child) { $child.WaitForExit(90000) | Out-Null }
+    } else {
+      Write-Host '  找不到 _restart_core.ps1，无法提权停核。' -ForegroundColor Yellow
+    }
+  } catch { Write-Host ('提权停核失败：' + $_.Exception.Message) -ForegroundColor Yellow }
+  # 提权完了必须复查：UAC 被取消、或者脚本压根没跑，内核还活着，
+  # 这时候照样去覆盖 exe 只会撞共享冲突，不如现在就停手，别把系统弄成半成品。
+  if ((CoresLeft).Count -gt 0) {
+    Write-Host '内核没能停掉，无法覆盖程序文件。请到任务管理器结束 mihomo-windows-amd64.exe（开着 TUN 的话需要管理员权限），再重新运行安装。' -ForegroundColor Yellow
+    $sp0 = Join-Path $dst 'set_proxy.ps1'; if (-not (Test-Path $sp0)) { $sp0 = Join-Path $src 'set_proxy.ps1' }
+    if ((Test-Path (Join-Path $dst 'proxy_orig.json')) -and (Test-Path $sp0)) {
+      & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $sp0 -On 0 2>&1 | Out-Null
+      Write-Host '已还原系统代理设置，你现在可以正常上网。' -ForegroundColor Green
+    }
+    Read-Host '按回车关闭窗口'
+    exit 1
+  }
+}
 
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 New-Item -ItemType Directory -Force -Path $panelDst | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $dst 'logs') | Out-Null
 
 # 只覆盖程序文件，保留用户的配置和节点（旧版本升级不丢数据）
-$rootFiles = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'StartMihomo.vbs', '_restart_core.ps1', 'fix_proxy.bat', 'healthcheck.ps1', 'install_health.ps1', 'set_proxy.ps1', 'uninstall.ps1', '使用说明.txt')
-foreach ($f in $rootFiles) {
-  $p = Join-Path $src $f
-  if (Test-Path $p) { Copy-Item $p $dst -Force }
-}
-$keep = @('nodes.json', 'state.json', 'subs.json', 'sub.json', 'results.json', 'rules.json', 'guard.json', 'token.txt', 'secret.txt', 'server.log', 'server.log.1', 'desk.log')
-# 升级前清掉过期 PID 文件：留着会让托盘按旧 PID 误杀无关进程
-foreach ($pf in @((Join-Path $panelDst 'server.pid'), (Join-Path $dst 'core.pid'))) { Remove-Item $pf -Force -ErrorAction SilentlyContinue }
-Get-ChildItem $panelSrc -File | Where-Object { $keep -notcontains $_.Name } | ForEach-Object {
-  Copy-Item $_.FullName $panelDst -Force
+# 复制失败不能就这么断掉：任务已经停了、系统代理还指着原来的端口，一旦中断用户直接断网。
+# 捕获到异常先还原系统代理、说清楚，再退出。
+try {
+  $rootFiles = @('Falcon.exe', 'node.exe', 'mihomo-windows-amd64.exe', 'StartMihomo.vbs', '_restart_core.ps1', 'fix_proxy.bat', 'healthcheck.ps1', 'install_health.ps1', 'set_proxy.ps1', 'uninstall.ps1', '使用说明.txt')
+  foreach ($f in $rootFiles) {
+    $p = Join-Path $src $f
+    if (Test-Path $p) { Copy-Item $p $dst -Force }
+  }
+  $keep = @('nodes.json', 'state.json', 'subs.json', 'sub.json', 'results.json', 'rules.json', 'guard.json', 'token.txt', 'secret.txt', 'server.log', 'server.log.1', 'desk.log')
+  # 升级前清掉过期 PID 文件：留着会让托盘按旧 PID 误杀无关进程
+  foreach ($pf in @((Join-Path $panelDst 'server.pid'), (Join-Path $dst 'core.pid'))) { Remove-Item $pf -Force -ErrorAction SilentlyContinue }
+  Get-ChildItem $panelSrc -File | Where-Object { $keep -notcontains $_.Name } | ForEach-Object {
+    Copy-Item $_.FullName $panelDst -Force
+  }
+} catch {
+  Write-Host ('复制文件失败：' + $_.Exception.Message) -ForegroundColor Yellow
+  # 不能无条件还原系统代理：如果是全新安装、或者用户本来就自己配了代理/PAC，
+  # 根本没有我们的备份，这时去调 set_proxy -On 0 会把他自己的 ProxyServer/AutoConfigURL 直接删掉，
+  # 而且没有任何备份可以救回来。只有确认代理是我们开的才还原。
+  $sp = Join-Path $dst 'set_proxy.ps1'; if (-not (Test-Path $sp)) { $sp = Join-Path $src 'set_proxy.ps1' }
+  $regK = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+  $curSrv = ''
+  try { $curSrv = [string](Get-ItemProperty -Path $regK -Name ProxyServer -ErrorAction SilentlyContinue).ProxyServer } catch { $curSrv = '' }
+  $ours = ($curSrv -eq '127.0.0.1:10820')
+  if ((Test-Path (Join-Path $dst 'proxy_orig.json')) -or $ours) {
+    if (Test-Path $sp) { & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $sp -On 0 2>&1 | Out-Null }
+    Write-Host '已还原系统代理设置。' -ForegroundColor Green
+  } else {
+    Write-Host '系统代理不是游隼设置的，保持原样没有改动。' -ForegroundColor Green
+  }
+  Write-Host '请先结束 mihomo 相关进程（开着 TUN 的话需管理员权限），再重新运行安装。' -ForegroundColor Yellow
+  Read-Host '按回车关闭窗口'
+  exit 1
 }
 
 # 内核：优先用发布包自带的；没有则联网下载并校验 SHA256
